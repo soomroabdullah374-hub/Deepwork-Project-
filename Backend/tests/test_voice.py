@@ -214,3 +214,53 @@ def test_relay_rejects_unknown_calls(client, settings):
         ws.send_text(json.dumps({"type": "setup", "callSid": "CA_nobody", "customParameters": {}}))
         with pytest.raises(Exception):
             ws.receive_text()
+
+
+def test_calls_are_recorded_and_played_back(client, settings, auth, monkeypatch):
+    from app.services import phone
+    settings.twilio_account_sid, settings.twilio_auth_token, settings.anthropic_api_key = "ACtest", "token123", "test-key"
+    params = {"CallSid": "CA_recorded", "From": "+923025554696", "To": "+922100000000"}
+    r = client.post("/api/voice/incoming", content=urlencode(params),
+                    headers={"X-Twilio-Signature": sign("token123", "https://api.test.example/api/voice/incoming", params),
+                             "Content-Type": "application/x-www-form-urlencoded"})
+    assert "<Start><Recording" in r.text and r.text.index("<Start>") < r.text.index("<Connect")
+    ref = db.one_row("SELECT ref FROM calls WHERE provider_sid = 'CA_recorded'")["ref"]
+    assert client.get(f"/api/calls/{ref}/recording", headers=auth).status_code == 404
+
+    done = {"CallSid": "CA_recorded", "RecordingSid": "RE1", "RecordingStatus": "completed", "RecordingDuration": "42",
+            "RecordingUrl": "https://api.twilio.com/2010-04-01/Accounts/ACtest/Recordings/RE1"}
+    url = f"https://api.test.example/api/voice/recording?ref={ref}"
+    r = client.post(f"/api/voice/recording?ref={ref}", content=urlencode(done),
+                    headers={"X-Twilio-Signature": sign("token123", url, done), "Content-Type": "application/x-www-form-urlencoded"})
+    assert r.status_code == 204
+    rec = db.one_row("SELECT analysis->'recording' AS r FROM calls WHERE ref = %s", (ref,))["r"]
+    assert rec == {"sid": "RE1", "url": done["RecordingUrl"], "secs": 42}
+
+    asked = []
+    monkeypatch.setattr(phone, "fetch_recording", lambda u: asked.append(u) or b"ID3audio")
+    r = client.get(f"/api/calls/{ref}/recording", headers=auth)
+    assert r.status_code == 200 and r.headers["content-type"] == "audio/mpeg" and r.content == b"ID3audio"
+    assert asked == [done["RecordingUrl"]]
+    assert client.get(f"/api/calls/{ref}/recording").status_code == 401
+
+
+def test_recording_callback_ignores_other_hosts(client, settings):
+    settings.twilio_account_sid, settings.twilio_auth_token = "ACtest", "token123"
+    call = new_call("CA_rec_other")
+    done = {"RecordingStatus": "completed", "RecordingUrl": "https://evil.example/x", "RecordingSid": "RE2"}
+    url = f"https://api.test.example/api/voice/recording?ref={call['ref']}"
+    client.post(f"/api/voice/recording?ref={call['ref']}", content=urlencode(done),
+                headers={"X-Twilio-Signature": sign("token123", url, done), "Content-Type": "application/x-www-form-urlencoded"})
+    assert db.one_row("SELECT analysis ? 'recording' AS has FROM calls WHERE ref = %s", (call["ref"],))["has"] is False
+
+
+def test_call_back_rings_the_owner(client, settings, auth, monkeypatch):
+    from app.routers import actions
+    rang = []
+    monkeypatch.setattr(actions, "_ring_and_connect", lambda number, name: rang.append((number, name)) or True)
+    call = new_call("CA_cb", phone="+92 302 555 4696")
+    r = client.post(f"/api/calls/{call['ref']}/call-back", headers=auth)
+    assert r.status_code == 200 and r.json() == {"ringing": True, "phone": "+92 302 555 4696"}
+    assert rang == [("+92 302 555 4696", "the caller")]
+    hidden = new_call("CA_cb_hidden", phone="Unknown")
+    assert client.post(f"/api/calls/{hidden['ref']}/call-back", headers=auth).status_code == 409

@@ -30,7 +30,7 @@ function downloadCsv(list, filename) {
 
 // ---- logic (from the design) ----
 class Component extends DCLogic {
-  constructor(p) { super(p); this.state = { f: null, q: '', src: 'All', view: 'list', sel: undefined, over: {}, log: {}, confirming: false, whyErr: false, toast: null, chk: {}, dragOver: null, landed: null, dtab: 0, play: false, pos: 0, nw: p.query && p.query.new === '1' ? blankOrder() : null, nwErr: '', busy: false }; this.why = ''; this.dragId = null; }
+  constructor(p) { super(p); this.state = { f: null, q: '', src: 'All', view: 'list', sel: p.query && typeof p.query.order === 'string' ? p.query.order : undefined, over: {}, log: {}, confirming: false, whyErr: false, toast: null, chk: {}, dragOver: null, landed: null, dtab: 0, play: false, pos: 0, nw: p.query && p.query.new === '1' ? blankOrder() : null, nwErr: '', busy: false }; this.why = ''; this.dragId = null; }
   componentDidMount() { attachData(this, 'orders'); this.poll(20000); }
   componentWillUnmount() { clearTimeout(this.tt); clearInterval(this.pt); if (this.stopData) this.stopData(); }
   flash(text) { clearTimeout(this.tt); this.setState({ toast: text }); this.tt = setTimeout(() => this.setState({ toast: null }), 2600); }

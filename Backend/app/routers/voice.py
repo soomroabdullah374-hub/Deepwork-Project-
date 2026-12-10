@@ -5,6 +5,7 @@
   POST /api/voice/after        the conversation ended: transfer to a person, take a message or hang up
   POST /api/voice/dial-done    the transfer finished (answered or not)
   POST /api/voice/voicemail    a voicemail was recorded
+  POST /api/voice/recording    the recording of a call Fin answered is ready
   POST /api/voice/status       call status updates for the calls the server placed (alerts, call backs)
 
 Every POST is checked against the X-Twilio-Signature header. Set PUBLIC_API_URL to the https address Twilio uses.
@@ -111,8 +112,12 @@ async def incoming(request: Request):
     after = escape(phone.public_url("/api/voice/after", {"ref": ref}))
     voice = agent.get("voice_id") or s.voice_name
     voice_attr = f' voice="{escape(voice)}"' if voice else ""
+    record = ""
+    if s.record_calls:
+        rec_cb = escape(phone.public_url("/api/voice/recording", {"ref": ref}))
+        record = f'<Start><Recording recordingStatusCallback="{rec_cb}" recordingStatusCallbackEvent="completed" trim="trim-silence"/></Start>'
     return twiml(
-        f'<Response><Connect action="{after}">'
+        f'<Response>{record}<Connect action="{after}">'
         f'<ConversationRelay url="{escape(_ws_url())}" welcomeGreeting="{escape(greeting)}" language="{escape(s.voice_language)}" '
         f'ttsProvider="{escape(s.voice_tts_provider)}"{voice_attr} interruptible="any" dtmfDetection="true">'
         f'<Parameter name="ref" value="{escape(ref)}"/>'
@@ -315,6 +320,19 @@ async def voicemail(request: Request):
             mail.callback_email(c, "Voicemail", caller, "as soon as you can", "Voicemail left on the phone line")
     await asyncio.to_thread(_save)
     mail.send_pending()
+    return Response(status_code=204)
+
+
+@router.post("/recording")
+async def recording(request: Request, ref: str = ""):
+    """The recording of a call Fin answered is ready. It stays with Twilio; the dashboard plays it through the API."""
+    p = await signed_form(request)
+    url = p.get("RecordingUrl", "")
+    if p.get("RecordingStatus") != "completed" or not ref or not url.startswith("https://api.twilio.com/"):
+        return Response(status_code=204)
+    rec = {"sid": p.get("RecordingSid", ""), "url": url, "secs": int(p.get("RecordingDuration", "0") or 0)}
+    await asyncio.to_thread(db.run, "UPDATE calls SET analysis = analysis || %s WHERE ref = %s",
+                            (db.jsonb({"recording": rec}), ref))
     return Response(status_code=204)
 
 

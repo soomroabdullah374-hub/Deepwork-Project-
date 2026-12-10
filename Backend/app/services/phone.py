@@ -39,6 +39,23 @@ def _post(path: str, data: dict) -> dict | None:
     return r.json()
 
 
+def fetch_recording(url: str) -> bytes | None:
+    """The audio of a call recording (MP3). Twilio asks for the account's credentials to hand it over."""
+    s = get_settings()
+    if not (s.voice_enabled and url.startswith("https://api.twilio.com/")):
+        return None
+    try:
+        r = httpx.get(url.removesuffix(".json") + ".mp3", timeout=30, follow_redirects=True,
+                      auth=(s.twilio_account_sid, s.twilio_auth_token))
+    except httpx.HTTPError as e:
+        log.warning("twilio recording fetch failed: %s", type(e).__name__)
+        return None
+    if r.status_code != 200:
+        log.warning("twilio recording fetch: HTTP %s", r.status_code)
+        return None
+    return r.content
+
+
 def say_twiml(text: str) -> str:
     s = get_settings()
     return f'<Response><Say language="{escape(s.voice_language)}">{escape(text)}</Say></Response>'

@@ -47,6 +47,7 @@ class Settings(BaseSettings):
     voice_tts_provider: str = "ElevenLabs"
     voice_name: str = ""                    # empty: the provider's default voice
     voice_language: str = "en-US"
+    record_calls: bool = True               # keep a recording of each call Fin answers (the greeting must say so)
 
     # Business rules
     auto_order_limit_cents: int = 500_000   # orders above $5,000 need a person

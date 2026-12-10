@@ -5,6 +5,7 @@ from datetime import timedelta
 from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
+from fastapi.responses import Response
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
 from .. import db
@@ -656,6 +657,33 @@ def flag_call(ref: str, body: FlagIn, user: dict = Depends(current_user)):
     if not db.run("UPDATE calls SET analysis = analysis || %s WHERE ref = %s", (db.jsonb({"flagged": body.flagged}), ref)):
         _404("Call")
     return {"ok": True}
+
+
+@router.get("/calls/{ref}/recording")
+def call_recording(ref: str, user: dict = Depends(current_user)):
+    """The call's audio, for the play buttons on the Calls and Call screens."""
+    c = db.one_row("SELECT analysis->'recording' AS rec FROM calls WHERE ref = %s", (ref,))
+    if not c:
+        _404("Call")
+    rec = c["rec"] or {}
+    if not rec.get("url"):
+        raise HTTPException(404, "There is no recording of this call.")
+    audio = phone.fetch_recording(rec["url"])
+    if audio is None:
+        raise HTTPException(502, "The recording could not be loaded from the phone provider. Try again.")
+    return Response(content=audio, media_type="audio/mpeg", headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/calls/{ref}/call-back")
+def call_back(ref: str, user: dict = Depends(current_user)):
+    """Ring the signed-in owner's phone and connect them to the caller."""
+    c = db.one_row("SELECT caller_phone, caller_name FROM calls WHERE ref = %s", (ref,))
+    if not c:
+        _404("Call")
+    number = c["caller_phone"] if len(re.sub(r"\D", "", c["caller_phone"] or "")) >= 8 else ""
+    if not number:
+        raise HTTPException(409, "This caller's number was hidden, so there is no number to call back.")
+    return {"ringing": _ring_and_connect(number, c["caller_name"] or "the caller"), "phone": number}
 
 
 class NoteIn(BaseModel):
