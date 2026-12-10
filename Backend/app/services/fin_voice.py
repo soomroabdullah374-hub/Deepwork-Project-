@@ -180,6 +180,25 @@ def build_system(agent: dict) -> str:
             + f"\n<price_list>\n{_price_list(assistant.catalogue())}\n</price_list>\n\n<knowledge_base>\n{kb}\n</knowledge_base>")
 
 
+def caller_history(phone: str) -> str:
+    """How earlier hand-overs with this caller were settled, so Fin can bring it up if they call again."""
+    digits = re.sub(r"\D", "", phone or "")
+    if len(digits) < 8:
+        return ""
+    rows = db.all_rows(
+        """SELECT reason, resolution, resolved_at FROM escalations
+           WHERE right(regexp_replace(phone, '[^0-9]', '', 'g'), 9) = %s AND status = 'resolved' AND resolution IS NOT NULL
+             AND resolved_at > now() - interval '90 days'
+           ORDER BY resolved_at DESC LIMIT 3""", (digits[-9:],))
+    if not rows:
+        return ""
+    seen = "\n".join(f"- {local(r['resolved_at']).day} {MONTHS[local(r['resolved_at']).month - 1]}: {r['reason']}. "
+                     f"The team settled it: {r['resolution']}" for r in rows)
+    return ("\n<caller_history>\nThis caller has been handed to a person before. How the team settled it:\n" + seen
+            + "\nIf it fits the conversation, mention it briefly and kindly, for example by checking that all is well now. "
+              "Do not promise anything new about it.\n</caller_history>")
+
+
 def _echo(content: list) -> list:
     """The assistant turn to send back. After a mid-output fallback, blocks before the last `fallback` block other than
     text are left out (the fallback block itself stays where it was)."""
@@ -210,7 +229,7 @@ class CallSession:
         self.ws, self.call, self.agent = ws, call, agent
         self.ref = call["ref"]
         self.t0 = call["started_at"]
-        self.system = build_system(agent)
+        self.system = build_system(agent) + caller_history(call.get("caller_phone") or "")
         self.messages: list[dict] = []
         self.transcript: list = list(call["transcript"] or [])
         self.lock = asyncio.Lock()

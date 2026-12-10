@@ -200,6 +200,16 @@ def resolve_escalation(ref: str, body: ResolveIn, user: dict = Depends(current_u
     return {"ok": True}
 
 
+@router.post("/escalations/{ref}/remind")
+def remind_escalation(ref: str, user: dict = Depends(current_user)):
+    """Bring an open escalation back into the notifications in an hour."""
+    at = now() + timedelta(hours=1)
+    if not db.run("UPDATE escalations SET data = data || %s WHERE ref = %s AND status IN ('open', 'taken')",
+                  (db.jsonb({"remind_at": at.isoformat()}), ref)):
+        raise HTTPException(409, "This one is already resolved.")
+    return {"ok": True, "at": hhmm(at)}
+
+
 @router.post("/escalations/{ref}/reopen")
 def reopen_escalation(ref: str, user: dict = Depends(current_user)):
     n = db.run("UPDATE escalations SET status = 'open', resolved_at = NULL, resolved_by = NULL, resolution = NULL WHERE ref = %s", (ref,))

@@ -73,3 +73,26 @@ def test_staff_can_not_change_settings(client, auth):
     r = client.put("/api/settings", json={"days": base["days"], "alerts": base["alerts"], "roles": {}, "invites": []},
                    headers={"Authorization": f"Bearer {tok}"})
     assert r.status_code == 403
+
+
+def test_escalation_reminder_comes_back_in_the_notifications(client, auth):
+    from app import db
+    ref = client.get("/api/screens/escalations", headers=auth).json()["E"][0][0]
+    r = client.post(f"/api/escalations/{ref}/remind", headers=auth)
+    assert r.status_code == 200 and len(r.json()["at"]) == 5
+    notes = [n["text"] for n in client.get("/api/screens/nav", headers=auth).json()["top"]["notes"]]
+    assert not any(t.startswith("Reminder:") for t in notes)  # not due yet
+    db.run("UPDATE escalations SET data = data || jsonb_build_object('remind_at', (now() - interval '1 minute')::text) WHERE ref = %s", (ref,))
+    top = client.get("/api/screens/nav", headers=auth).json()["top"]
+    assert any(n["text"].startswith("Reminder:") and n["href"].endswith(ref) for n in top["notes"])
+
+
+def test_fin_knows_how_an_earlier_escalation_was_settled():
+    from app import db
+    from app.services import fin_voice
+    db.run("""INSERT INTO escalations (ref, rule, reason, customer_name, phone, status, resolved_at, resolution)
+              VALUES ('e_test_hist', 'E7', 'Angry caller', 'Test Caller', '+92 300 555 0101', 'resolved', now(), 'Called back: new date Saturday')""")
+    text = fin_voice.caller_history("+923005550101")
+    assert "new date Saturday" in text and "<caller_history>" in text
+    assert fin_voice.caller_history("+923005550199") == ""
+    assert fin_voice.caller_history("Unknown") == ""

@@ -151,7 +151,13 @@ def top_data(c, user: dict, counts: dict) -> dict:
                       "day": min(2, max(0, (today_local() - local(at).date()).days)), "read": bool(read_at and at <= read_at)})
 
     for r in c.execute("SELECT * FROM escalations WHERE status IN ('open', 'taken') ORDER BY created_at DESC LIMIT 5"):
-        note("esc", f"{r['customer_name']} was escalated: {r['reason'].lower()}", r["created_at"], "DashEscalations.dc.html", "Open", 1)
+        note("esc", f"{r['customer_name']} was escalated: {r['reason'].lower()}", r["created_at"],
+             "DashEscalations.dc.html?ref=" + r["ref"], "Open", 1)
+    for r in c.execute("""SELECT ref, customer_name, reason, (data->>'remind_at')::timestamptz AS at FROM escalations
+                          WHERE status IN ('open', 'taken') AND (data->>'remind_at')::timestamptz <= now()
+                          ORDER BY 4 DESC LIMIT 3"""):
+        note("esc", f"Reminder: {r['customer_name']} is still waiting ({r['reason'].lower()})", r["at"],
+             "DashEscalations.dc.html?ref=" + r["ref"], "Open", 1)
     for r in c.execute("""SELECT o.number, o.customer_name, o.review_reason, o.created_at FROM orders o
                           WHERE o.status = 'Needs review' AND o.created_at > %s ORDER BY o.created_at DESC LIMIT 4""", (week,)):
         why = (r["review_reason"] or "needs a look").rstrip(".")
@@ -713,10 +719,11 @@ def escalations_screen(user: dict = Depends(current_user)):
         resolved = c.execute("SELECT count(*) AS n FROM escalations WHERE resolved_at > now() - interval '14 days'").fetchone()["n"]
         typ = c.execute("""SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM resolved_at - created_at)) AS s
                            FROM escalations WHERE resolved_at > now() - interval '30 days'""").fetchone()["s"]
+        gaps = c.execute("SELECT count(*) AS n FROM knowledge_gaps WHERE status = 'open'").fetchone()["n"]
     colors = ["#C2412D", "#5E4A7A", "#C99A2E", "#38668F", "#8B897F"]
     typical = "—" if typ is None else (f"{round(typ / 60)} min" if typ < 5400 else f"{round(typ / 3600)} h")
     return {"E": [esc_tuple(r) for r in rows], "REASONS": [[r["reason"], r["n"], colors[i % 5]] for i, r in enumerate(reasons)],
-            "resolved14": resolved, "typical": typical, "nav": nav_data(user)}
+            "resolved14": resolved, "typical": typical, "gaps": gaps, "nav": nav_data(user)}
 
 
 # ---------------------------------------------------------------- inbox
