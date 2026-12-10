@@ -1,0 +1,68 @@
+# DeepWork backend
+
+Python API for the DeepWork website (`Webapp/`) and the owner dashboard (`Dashboard/`). It stores everything in Postgres (Neon), answers website chat and phone calls with Claude, sends email with Resend, and takes calls with Twilio.
+
+## Run it
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+cp .env.example .env        # then fill in DATABASE_URL and SECRET_KEY at least
+.venv/bin/python -m scripts.migrate --demo
+.venv/bin/uvicorn app.main:app --port 8000
+```
+
+- `scripts.migrate` creates the tables and loads the service catalogue, the knowledge base and the default settings. `--demo` also loads the sample orders, calls and emails from the design. They are marked `demo` and are never emailed. Remove them with `python -m scripts.clear_demo`.
+- The first owner account is created on start-up from `ADMIN_EMAIL` and `ADMIN_PASSWORD`. Add more people with `python -m scripts.create_user email "Name" --role Staff`, or invite them from Settings in the dashboard.
+- `GET /api/health` shows which services are switched on.
+
+The API works without any outside service keys:
+
+| Missing key | What happens |
+|---|---|
+| `ANTHROPIC_API_KEY` | The website assistant uses built-in answers. Fin does not answer calls; calls go to the owner's phone or to voicemail. |
+| `RESEND_API_KEY` | Emails are saved in the log as Queued and go out once a key is added. |
+| `TWILIO_*` | No phone line, no text messages, no call alerts. |
+
+## What is where
+
+| Path | What it does |
+|---|---|
+| `app/routers/public.py` | Website: order tracking, project requests, contact form, call back booking, the assistant, catalogue and site text |
+| `app/routers/auth.py` | Dashboard sign-in, password change, team invites |
+| `app/routers/screens.py` | Read-only data for each dashboard screen, in the shapes the screens were designed with |
+| `app/routers/actions.py` | Everything the dashboard changes: orders, escalations, inbox replies, knowledge base, catalogue, Fin's settings, website text, team and alerts |
+| `app/routers/voice.py` | Twilio webhooks and the ConversationRelay WebSocket |
+| `app/services/fin_voice.py` | Fin on the phone: the conversation with Claude, its tools (price list, orders, call backs, hand-over), the live view and the call summary |
+| `app/services/assistant.py` | Fin on the website chat |
+| `app/services/email.py` | Email queue, Resend, delivery webhooks and every email the system sends |
+| `app/services/phone.py` | Twilio REST calls: texts, alert calls, ringing the owner, request signatures |
+| `migrations/` | `001_schema.sql` tables, `002_seed.sql` reference data, `003_demo.sql` sample data |
+
+## Phone calls (Twilio)
+
+1. Buy a voice number in Twilio and finish the ConversationRelay onboarding in the Twilio Console (Voice > ConversationRelay).
+2. Set `PUBLIC_API_URL` to the public **https** address of this API. Twilio needs `wss://` for the live conversation.
+3. In the number's settings, set "A call comes in" to Webhook, `POST https://YOUR-API/api/voice/incoming`.
+4. Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER` and `OWNER_PHONE` (where hand-overs and alerts ring).
+
+Fin follows the rules on the dashboard's Agent screen. When a rule says a person should take over, the call is put through to `OWNER_PHONE` during opening hours, and otherwise Fin promises a call back. Pausing Fin sends new calls straight to the owner, or to voicemail when there is no owner phone. Each call's transcript, details and summary appear under Calls.
+
+## Claude
+
+The website assistant and Fin use `claude-opus-5-5` at `low` effort, so replies stay quick. Server-side fallbacks are on (`ANTHROPIC_FALLBACKS=true`): if Claude declines a request, a fallback model answers instead. Set it to `false` to turn that off.
+
+## Email (Resend)
+
+Verify your sending domain in Resend and set `EMAIL_FROM` to an address on it. For delivery updates in the Emails screen, add a webhook in Resend to `https://YOUR-API/api/webhooks/resend` (events: sent, delivered, bounced, complained, delivery delayed) and put its signing secret in `RESEND_WEBHOOK_SECRET`.
+
+## Tests
+
+The tests need an empty Postgres database they can wipe:
+
+```bash
+.venv/bin/pip install -r requirements-dev.txt
+TEST_DATABASE_URL=postgresql://postgres@localhost:5432/deepwork_test .venv/bin/python -m pytest
+```
+
+The phone tests replace Twilio and Claude with fakes, so they run without keys.

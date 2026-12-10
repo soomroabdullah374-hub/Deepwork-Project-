@@ -5,7 +5,7 @@ from datetime import timedelta
 from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 from .. import db
 from ..config import get_settings
@@ -16,6 +16,16 @@ from ..services import email as mail
 from ..timefmt import day_month, hhmm, now
 
 router = APIRouter(prefix="/api", tags=["dashboard actions"])
+
+
+def num_id(value: str | int, prefix: str = "") -> int:
+    """The screens show ids like "m7" or "e14"; accept those and plain numbers."""
+    v = str(value).strip()
+    if prefix and v.startswith(prefix):
+        v = v[len(prefix):]
+    if not v.isdigit():
+        raise HTTPException(404, "Not found.")
+    return int(v)
 
 ICON_PHONE = ("M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 "
               "2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7")
@@ -101,6 +111,11 @@ class ItemIn(BaseModel):
 class OrderIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     email: EmailStr | None = None
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _blank(cls, v):
+        return None if isinstance(v, str) and not v.strip() else v
     phone: str = Field(default="", max_length=40)
     source: Literal["Phone", "Website", "Email"] = "Email"
     items: list[ItemIn] = Field(min_length=1, max_length=30)
@@ -194,8 +209,8 @@ def reopen_escalation(ref: str, user: dict = Depends(current_user)):
 
 # ---------------------------------------------------------------- inbox
 
-def _inbox_row(c, mid: int) -> dict:
-    m = c.execute("SELECT * FROM inbox_messages WHERE id = %s FOR UPDATE", (mid,)).fetchone()
+def _inbox_row(c, mid: str | int) -> dict:
+    m = c.execute("SELECT * FROM inbox_messages WHERE id = %s FOR UPDATE", (num_id(mid, "m"),)).fetchone()
     if not m:
         _404("Message")
     return m
@@ -213,7 +228,7 @@ class ReplyIn(BaseModel):
 
 
 @router.post("/inbox/{mid}/reply")
-def inbox_reply(mid: int, body: ReplyIn, tasks: BackgroundTasks, user: dict = Depends(current_user)):
+def inbox_reply(mid: str, body: ReplyIn, tasks: BackgroundTasks, user: dict = Depends(current_user)):
     s = get_settings()
     with db.tx() as c:
         m = _inbox_row(c, mid)
@@ -226,7 +241,7 @@ def inbox_reply(mid: int, body: ReplyIn, tasks: BackgroundTasks, user: dict = De
             raise HTTPException(409, "There is no email for this person and texts are not set up yet. Call them, then mark it done.")
         _mark_done(c, m, "Replied", user, {"reply": body.text.strip(), "via": via})
     if via == "text" and not phone.send_sms(m["phone"], body.text.strip()):
-        db.run("UPDATE inbox_messages SET status = 'open', handled_at = NULL, handled_by = NULL WHERE id = %s", (mid,))
+        db.run("UPDATE inbox_messages SET status = 'open', handled_at = NULL, handled_by = NULL WHERE id = %s", (num_id(mid, "m"),))
         raise HTTPException(502, "The text could not be sent. Check the phone number and the Twilio settings.")
     tasks.add_task(mail.send_pending)
     return {"ok": True, "via": via}
@@ -237,26 +252,26 @@ class DoneIn(BaseModel):
 
 
 @router.post("/inbox/{mid}/done")
-def inbox_done(mid: int, body: DoneIn, user: dict = Depends(current_user)):
+def inbox_done(mid: str, body: DoneIn, user: dict = Depends(current_user)):
     with db.tx() as c:
         _mark_done(c, _inbox_row(c, mid), body.how.strip() or "Handled", user)
     return {"ok": True}
 
 
 @router.post("/inbox/{mid}/reopen")
-def inbox_reopen(mid: int, user: dict = Depends(current_user)):
+def inbox_reopen(mid: str, user: dict = Depends(current_user)):
     with db.tx() as c:
         m = _inbox_row(c, mid)
-        c.execute("UPDATE inbox_messages SET status = 'open', handled_at = NULL, handled_by = NULL WHERE id = %s", (mid,))
+        c.execute("UPDATE inbox_messages SET status = 'open', handled_at = NULL, handled_by = NULL WHERE id = %s", (num_id(mid, "m"),))
         if m["kind"] == "Call back":
-            c.execute("UPDATE callbacks SET status = 'booked' WHERE inbox_id = %s AND status = 'done'", (mid,))
+            c.execute("UPDATE callbacks SET status = 'booked' WHERE inbox_id = %s AND status = 'done'", (num_id(mid, "m"),))
     return {"ok": True}
 
 
 @router.post("/inbox/{mid}/call")
-def inbox_call(mid: int, user: dict = Depends(current_user)):
+def inbox_call(mid: str, user: dict = Depends(current_user)):
     """Ring the signed-in owner's phone and connect them to the person who asked for a call back."""
-    m = db.one_row("SELECT name, phone FROM inbox_messages WHERE id = %s", (mid,))
+    m = db.one_row("SELECT name, phone FROM inbox_messages WHERE id = %s", (num_id(mid, "m"),))
     if not m:
         _404("Message")
     return {"ringing": _ring_and_connect(m["phone"] or "", m["name"]), "phone": m["phone"] or ""}
@@ -590,8 +605,8 @@ def test_call(user: dict = Depends(owner_only)):
 
 # ---------------------------------------------------------------- emails
 
-def _email_row(c, eid: int) -> dict:
-    e = c.execute("SELECT * FROM email_log WHERE id = %s FOR UPDATE", (eid,)).fetchone()
+def _email_row(c, eid: str | int) -> dict:
+    e = c.execute("SELECT * FROM email_log WHERE id = %s FOR UPDATE", (num_id(eid, "e"),)).fetchone()
     if not e:
         _404("Email")
     if e["demo"]:
@@ -600,10 +615,10 @@ def _email_row(c, eid: int) -> dict:
 
 
 @router.post("/emails/{eid}/retry")
-def retry_email(eid: int, tasks: BackgroundTasks, user: dict = Depends(current_user)):
+def retry_email(eid: str, tasks: BackgroundTasks, user: dict = Depends(current_user)):
     with db.tx() as c:
-        _email_row(c, eid)
-        c.execute("UPDATE email_log SET status = 'Queued', attempts = 0, next_attempt_at = now(), last_error = NULL WHERE id = %s", (eid,))
+        e = _email_row(c, eid)
+        c.execute("UPDATE email_log SET status = 'Queued', attempts = 0, next_attempt_at = now(), last_error = NULL WHERE id = %s", (e["id"],))
     tasks.add_task(mail.send_pending)
     return {"ok": True, "sending": get_settings().email_enabled}
 
@@ -613,13 +628,13 @@ class FixIn(BaseModel):
 
 
 @router.post("/emails/{eid}/resend")
-def resend_email(eid: int, body: FixIn, tasks: BackgroundTasks, user: dict = Depends(current_user)):
+def resend_email(eid: str, body: FixIn, tasks: BackgroundTasks, user: dict = Depends(current_user)):
     """Fix the address and send again. A customer's order is updated to the new address too."""
     to = str(body.to).strip()
     with db.tx() as c:
         e = _email_row(c, eid)
         c.execute("""UPDATE email_log SET to_email = %s, status = 'Queued', attempts = 0, next_attempt_at = now(), last_error = NULL
-                     WHERE id = %s""", (to, eid))
+                     WHERE id = %s""", (to, e["id"]))
         if e["ref"] and e["kind"].startswith("Customer"):
             c.execute("UPDATE orders SET email = %s WHERE number = %s AND lower(coalesce(email, '')) = lower(%s)", (to, e["ref"], e["to_email"]))
     tasks.add_task(mail.send_pending)

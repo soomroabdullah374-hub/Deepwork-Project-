@@ -3,8 +3,10 @@
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
   name        text PRIMARY KEY,
+  checksum    text,
   applied_at  timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS checksum text;
 
 -- Team members who can sign in to the dashboard.
 CREATE TABLE IF NOT EXISTS users (
@@ -242,3 +244,4 @@ CREATE INDEX IF NOT EXISTS chat_messages_session_idx ON chat_messages (session_i
 -- Columns added after the first release (safe to run again).
 ALTER TABLE users ADD COLUMN IF NOT EXISTS notes_read_at timestamptz;
 ALTER TABLE calls ADD COLUMN IF NOT EXISTS analysis jsonb NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE email_log ADD COLUMN IF NOT EXISTS html text;

@@ -13,6 +13,7 @@ from .config import get_settings
 from .routers import actions, auth, public, screens, voice, webhooks
 from .security import hash_password
 from .services import email as mail
+from .services import fin_voice
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("deepwork")
@@ -31,11 +32,16 @@ def ensure_owner() -> None:
 
 
 async def email_worker() -> None:
+    """Every 30 seconds: send queued emails. Every 10 minutes: close calls whose connection dropped."""
+    n = 0
     while True:
         try:
             await asyncio.to_thread(mail.send_pending)
+            if n % 20 == 0:
+                await asyncio.to_thread(fin_voice.close_stale_calls)
         except Exception:  # keep the loop alive; the next pass retries
-            log.exception("email worker")
+            log.exception("background worker")
+        n += 1
         await asyncio.sleep(30)
 
 
@@ -49,6 +55,8 @@ async def lifespan(app: FastAPI):
         ensure_owner()
     task = asyncio.create_task(email_worker())
     s = get_settings()
+    if s.secret_key == "change-me" or len(s.secret_key) < 32:
+        log.warning("SECRET_KEY is not set to a long random string. Set it before going live.")
     log.info("Claude replies: %s · Email: %s · Phone: %s", "on" if s.llm_enabled else "off (rule-based answers)",
              "on" if s.email_enabled else "off (emails are queued)", "on" if s.voice_enabled else "off")
     yield

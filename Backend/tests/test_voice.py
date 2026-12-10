@@ -1,0 +1,216 @@
+"""The phone agent, with Twilio and Claude replaced by fakes."""
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+from types import SimpleNamespace as NS
+from urllib.parse import urlencode
+
+import pytest
+
+from app import db
+from app.services import assistant, fin_voice
+
+
+# ---------------------------------------------------------------- fakes
+
+def block(kind, **kw):
+    return NS(type=kind, **kw)
+
+
+class FakeStream:
+    def __init__(self, message):
+        self.message = message
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    def __aiter__(self):
+        async def gen():
+            for b in self.message.content:
+                if b.type == "text":
+                    for word in b.text.split(" "):
+                        yield NS(type="text", text=word + " ")
+                elif b.type == "tool_use":
+                    yield NS(type="content_block_start", content_block=b)
+        return gen()
+
+    async def get_final_message(self):
+        return self.message
+
+
+class FakeClaude:
+    """Plays back a list of assistant messages, one per request, and keeps every request."""
+
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.requests = []
+        self.beta = NS(messages=NS(stream=self.stream))
+
+    def stream(self, **kw):
+        self.requests.append(json.loads(json.dumps(kw["messages"], default=lambda o: o.__dict__)))
+        return FakeStream(self.replies.pop(0))
+
+
+class FakeSocket:
+    def __init__(self):
+        self.sent = []
+
+    async def send_text(self, text):
+        self.sent.append(json.loads(text))
+
+
+def new_call(sid="CA_test_1", phone="+92 302 555 4696"):
+    n = db.one_row("SELECT nextval('call_ref_seq') AS n")["n"]
+    ref = f"c_{n:04d}"
+    db.run("""INSERT INTO calls (ref, provider_sid, status, caller_phone, transcript) VALUES (%s, %s, 'live', %s, %s)""",
+           (ref, sid, phone, db.jsonb([["00:00", "a", "Thanks for calling DeepWork."]])))
+    return db.one_row("SELECT * FROM calls WHERE ref = %s", (ref,))
+
+
+def session(monkeypatch, replies, sid):
+    fake = FakeClaude(replies)
+    monkeypatch.setattr(assistant, "client", lambda: fake)
+    ws = FakeSocket()
+    s = fin_voice.CallSession(ws, new_call(sid), {"rules": [{"code": "E3", "value": None}, {"code": "E8", "value": 5000}]})
+    return s, ws, fake
+
+
+def spoken(ws):
+    return "".join(m["token"] for m in ws.sent if m["type"] == "text").strip()
+
+
+# ---------------------------------------------------------------- tests
+
+def test_order_taken_on_a_call(client, monkeypatch, settings):
+    settings.anthropic_api_key = ""  # the summary at the end uses the plain fallback
+    order_input = {"customer_name": "Sana Malik", "phone": "this number", "email": "sana@example.com",
+                   "service_codes": ["WEB-001"], "business": "Malik Studio", "notes": "Wants it next week"}
+    replies = [
+        NS(stop_reason="end_turn", content=[block("text", text="One Landing Page, four hundred and fifty dollars. Shall I place this order?")]),
+        NS(stop_reason="tool_use", content=[block("tool_use", id="tu_1", name="confirm_order", input=order_input)]),
+        NS(stop_reason="end_turn", content=[block("text", text="Done. Your reference is ready.")]),
+    ]
+    s, ws, fake = session(monkeypatch, replies, "CA_order")
+
+    async def run():
+        await s.on_prompt("I want a landing page please, I'm Sana Malik.")
+        await s.on_prompt("Yes, go ahead.")
+        await s.finish()
+    asyncio.run(run())
+
+    assert s.order_number and s.order_number.startswith("DW-")
+    o = db.one_row("SELECT * FROM orders WHERE number = %s", (s.order_number,))
+    assert o["source"] == "Phone" and o["call_ref"] == s.ref and o["phone"] == "+92 302 555 4696"
+    # every utterance ends with last=True, the filler is spoken while the tool runs
+    assert [m for m in ws.sent if m.get("last")], ws.sent
+    assert "One moment while I place that." in spoken(ws)
+    # the tool result went back to Claude in the next request
+    last_req = fake.requests[-1]
+    assert last_req[-1]["role"] == "user" and last_req[-1]["content"][0]["type"] == "tool_result"
+    # the first request carried the studio clock as a system message after the caller's words
+    first = fake.requests[0]
+    assert first[0]["role"] == "user" and first[1]["role"] == "system" and "Studio clock" in first[1]["content"]
+    call = db.one_row("SELECT * FROM calls WHERE ref = %s", (s.ref,))
+    assert call["status"] == "ended" and call["outcome"] == "Order taken" and call["order_number"] == s.order_number
+    assert any(t[1] == "t" and t[2].startswith("confirm_order") for t in call["transcript"])
+
+
+def test_invalid_tool_input_is_sent_back_as_an_error(client, monkeypatch):
+    replies = [
+        NS(stop_reason="tool_use", content=[block("tool_use", id="tu_1", name="check_order", input={"order_number": 42})]),
+        NS(stop_reason="end_turn", content=[block("text", text="Could you read me the order number again?")]),
+    ]
+    s, ws, fake = session(monkeypatch, replies, "CA_badjson")
+    asyncio.run(s.on_prompt("Where is my order?"))
+    result = fake.requests[-1][-1]["content"][0]
+    assert result["is_error"] is True and "INVALID_JSON" in result["content"]
+
+
+def test_refusal_is_answered_politely(client, monkeypatch):
+    replies = [NS(stop_reason="refusal", content=[])]
+    s, ws, fake = session(monkeypatch, replies, "CA_refusal")
+    asyncio.run(s.on_prompt("Something Claude will not do"))
+    assert "pass you to a person" in spoken(ws)
+    assert s.messages == []  # the declined turn is left out of the history
+
+
+def test_claude_failure_hands_over(client, monkeypatch, settings):
+    import anthropic
+
+    class Broken(FakeClaude):
+        def stream(self, **kw):
+            raise anthropic.APIConnectionError(request=NS(method="POST", url="https://api.anthropic.com"))
+
+    monkeypatch.setattr(assistant, "client", lambda: Broken([]))
+    ws = FakeSocket()
+    s = fin_voice.CallSession(ws, new_call("CA_broken"), {"rules": []})
+    asyncio.run(s.on_prompt("Hello?"))
+    esc = db.one_row("SELECT * FROM escalations WHERE call_ref = %s", (s.ref,))
+    assert esc and esc["rule"] == "E10"
+    assert ws.sent[-1]["type"] == "end"  # Twilio gets the line back (transfer or hang up)
+
+
+def test_hand_over_out_of_hours_promises_a_call_back(client, monkeypatch, settings):
+    settings.twilio_account_sid, settings.twilio_auth_token, settings.owner_phone = "ACtest", "token", "+923001234567"
+    monkeypatch.setattr(fin_voice.settings_store, "business_days", lambda: [[0, "09:00", "18:00"]] * 7)
+    s = fin_voice.CallSession(FakeSocket(), new_call("CA_closed"), {"rules": []})
+    out = s.escalate("E3", "Asked for a person", "Caller wants to talk to someone.", "Can I speak to a human?")
+    assert "call them back" in out and s.handoff is None
+    esc = db.one_row("SELECT * FROM escalations WHERE ref = %s", (s.escalation_ref,))
+    assert esc["callback_promised"] is True and esc["data"]["sla_sec"] == 1800
+
+
+def test_large_order_needs_review(client, monkeypatch):
+    s = fin_voice.CallSession(FakeSocket(), new_call("CA_big", phone="+92 300 555 0000"), {"rules": [{"code": "E8", "value": 1000}]})
+    out = s.tool_confirm_order("Big Buyer", "this number", "", ["WEB-003"], "", "")
+    o = db.one_row("SELECT * FROM orders WHERE number = %s", (s.order_number,))
+    assert o["status"] == "Needs review" and "limit" in o["review_reason"]
+    assert "review" in out
+
+
+def sign(token, url, params):
+    data = url + "".join(k + params[k] for k in sorted(params))
+    return base64.b64encode(hmac.new(token.encode(), data.encode(), hashlib.sha1).digest()).decode()
+
+
+def test_incoming_call_is_answered_by_fin(client, settings):
+    settings.twilio_account_sid, settings.twilio_auth_token, settings.anthropic_api_key = "ACtest", "token123", "test-key"
+    params = {"CallSid": "CA_incoming_1", "From": "+923025554696", "To": "+922100000000"}
+    url = "https://api.test.example/api/voice/incoming"
+    bad = client.post("/api/voice/incoming", data=params, headers={"X-Twilio-Signature": "nope"})
+    assert bad.status_code == 403
+    r = client.post("/api/voice/incoming", content=urlencode(params),
+                    headers={"X-Twilio-Signature": sign("token123", url, params), "Content-Type": "application/x-www-form-urlencoded"})
+    assert r.status_code == 200, r.text
+    assert "<ConversationRelay" in r.text and 'url="wss://api.test.example/api/voice/relay"' in r.text
+    assert "this call may be recorded" in r.text
+    call = db.one_row("SELECT * FROM calls WHERE provider_sid = 'CA_incoming_1'")
+    assert call["status"] == "live" and call["caller_name"] == "Sana Malik"  # known from an earlier order
+
+
+def test_paused_fin_goes_to_voicemail(client, settings):
+    from app.services import settings_store
+    settings.twilio_account_sid, settings.twilio_auth_token, settings.anthropic_api_key = "ACtest", "token123", "test-key"
+    agent = settings_store.get("agent")
+    settings_store.put("agent", {**agent, "paused_until": "2999-01-01T00:00:00+00:00"}, "test")
+    try:
+        params = {"CallSid": "CA_paused", "From": "+923000000000"}
+        r = client.post("/api/voice/incoming", content=urlencode(params),
+                        headers={"X-Twilio-Signature": sign("token123", "https://api.test.example/api/voice/incoming", params),
+                                 "Content-Type": "application/x-www-form-urlencoded"})
+        assert "<Record" in r.text and "<ConversationRelay" not in r.text
+    finally:
+        settings_store.put("agent", agent, "test")
+
+
+def test_relay_rejects_unknown_calls(client, settings):
+    settings.twilio_account_sid, settings.twilio_auth_token = "ACtest", "token123"
+    with client.websocket_connect("/api/voice/relay") as ws:
+        ws.send_text(json.dumps({"type": "setup", "callSid": "CA_nobody", "customParameters": {}}))
+        with pytest.raises(Exception):
+            ws.receive_text()

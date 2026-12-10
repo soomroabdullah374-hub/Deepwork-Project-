@@ -1,0 +1,326 @@
+"""Phone calls. Twilio calls these URLs when someone rings the DeepWork number.
+
+  POST /api/voice/incoming     a call comes in: answer with Fin (ConversationRelay) or, if Fin is paused, put it through
+  WS   /api/voice/relay        the live conversation: caller's words in, Fin's words out
+  POST /api/voice/after        the conversation ended: transfer to a person, take a message or hang up
+  POST /api/voice/dial-done    the transfer finished (answered or not)
+  POST /api/voice/voicemail    a voicemail was recorded
+  POST /api/voice/status       call status updates for the calls the server placed (alerts, call backs)
+
+Every POST is checked against the X-Twilio-Signature header. Set PUBLIC_API_URL to the https address Twilio uses.
+"""
+import asyncio
+import json
+import logging
+from html import escape
+from urllib.parse import parse_qsl
+
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import Response
+
+from .. import db
+from ..config import get_settings
+from ..services import fin_voice, phone, settings_store
+from ..services import email as mail
+from ..timefmt import hhmm, now
+
+log = logging.getLogger("deepwork.voice")
+router = APIRouter(prefix="/api/voice", tags=["voice"])
+
+
+def twiml(body: str) -> Response:
+    return Response(content='<?xml version="1.0" encoding="UTF-8"?>' + body, media_type="application/xml")
+
+
+async def signed_form(request: Request) -> dict:
+    """The POSTed form, after checking that Twilio sent it."""
+    s = get_settings()
+    if not s.voice_enabled:
+        raise HTTPException(503, "Phone calls are not set up")
+    raw = (await request.body()).decode()
+    params = dict(parse_qsl(raw, keep_blank_values=True))
+    url = s.public_api_url.rstrip("/") + request.url.path + (("?" + request.url.query) if request.url.query else "")
+    if not phone.valid_signature(url, params, request.headers.get("X-Twilio-Signature", "")):
+        log.warning("voice: bad signature on %s", request.url.path)
+        raise HTTPException(403, "Bad signature")
+    return params
+
+
+def _say(text: str) -> str:
+    return f'<Say language="{escape(get_settings().voice_language)}">{escape(text)}</Say>'
+
+
+def _voicemail(caller: str) -> str:
+    cb = escape(phone.public_url("/api/voice/voicemail", {"from": caller}))
+    return (_say("Sorry, nobody can take your call right now. Please leave your name, number and a short message after the tone, "
+                 "and we will call you back within one working day.")
+            + f'<Record maxLength="120" playBeep="true" timeout="5" recordingStatusCallback="{cb}" '
+              f'recordingStatusCallbackMethod="POST"/>' + _say("Thank you. Goodbye.") + "<Hangup/>")
+
+
+def _ws_url() -> str:
+    base = get_settings().public_api_url.rstrip("/")
+    if base.startswith("https://"):
+        return "wss://" + base[len("https://"):] + "/api/voice/relay"
+    return "ws://" + base.removeprefix("http://") + "/api/voice/relay"
+
+
+def _known_name(number: str) -> str | None:
+    digits = "".join(ch for ch in number if ch.isdigit())[-10:]
+    if len(digits) < 10:
+        return None
+    row = db.one_row("""SELECT customer_name FROM orders WHERE right(regexp_replace(coalesce(phone, ''), '\\D', '', 'g'), 10) = %s
+                        ORDER BY created_at DESC LIMIT 1""", (digits,))
+    return row["customer_name"] if row else None
+
+
+@router.post("/incoming")
+async def incoming(request: Request):
+    p = await signed_form(request)
+    s = get_settings()
+    sid, caller = p.get("CallSid", ""), p.get("From", "") or "Unknown"
+    await asyncio.to_thread(fin_voice.close_stale_calls)
+    agent = await asyncio.to_thread(settings_store.get, "agent")
+    if await asyncio.to_thread(fin_voice.is_paused) or not s.llm_enabled:
+        # Fin is paused (or has no AI key): put the call through to the owner, else take a message
+        if s.owner_phone and s.twilio_phone_number:
+            dial_done = escape(phone.public_url("/api/voice/dial-done", {"vm": "1", "from": caller}))
+            return twiml(f'<Response>{_say("Thanks for calling DeepWork. Putting you through now.")}'
+                         f'<Dial timeout="25" callerId="{escape(s.twilio_phone_number)}" action="{dial_done}">{escape(s.owner_phone)}</Dial>'
+                         f'</Response>')
+        return twiml(f"<Response>{_voicemail(caller)}</Response>")
+
+    greeting = agent.get("greeting") or "Thanks for calling DeepWork. I'm Fin, an automated assistant, and this call may be recorded. How can I help you today?"
+    version = f"Fin, version {agent.get('version', 1)}"
+    name = await asyncio.to_thread(_known_name, caller)
+
+    def _insert() -> str:
+        with db.tx() as c:
+            existing = c.execute("SELECT ref FROM calls WHERE provider_sid = %s", (sid,)).fetchone()
+            if existing:
+                return existing["ref"]
+            n = c.execute("SELECT nextval('call_ref_seq') AS n").fetchone()["n"]
+            ref = f"c_{n:04d}"
+            c.execute("""INSERT INTO calls (ref, provider_sid, status, caller_phone, caller_name, agent_version, transcript, analysis)
+                         VALUES (%s, %s, 'live', %s, %s, %s, %s, %s)""",
+                      (ref, sid, caller, name, version, db.jsonb([["00:00", "a", greeting]]),
+                       db.jsonb({"stage": 0, "mood": 0, "whispers": [], "fields": [], "intents": []})))
+            return ref
+
+    ref = await asyncio.to_thread(_insert)
+    after = escape(phone.public_url("/api/voice/after", {"ref": ref}))
+    voice = agent.get("voice_id") or s.voice_name
+    voice_attr = f' voice="{escape(voice)}"' if voice else ""
+    return twiml(
+        f'<Response><Connect action="{after}">'
+        f'<ConversationRelay url="{escape(_ws_url())}" welcomeGreeting="{escape(greeting)}" language="{escape(s.voice_language)}" '
+        f'ttsProvider="{escape(s.voice_tts_provider)}"{voice_attr} interruptible="any" dtmfDetection="true">'
+        f'<Parameter name="ref" value="{escape(ref)}"/>'
+        f'</ConversationRelay></Connect></Response>')
+
+
+@router.websocket("/relay")
+async def relay(ws: WebSocket):
+    """Twilio opens this socket once per call. Only a call answered by /incoming (a live call row with Twilio's call id) is served."""
+    await ws.accept()
+    session: fin_voice.CallSession | None = None
+    tasks: set[asyncio.Task] = set()
+    silence = Silence()
+    try:
+        while True:
+            msg = json.loads(await ws.receive_text())
+            kind = msg.get("type")
+            if kind == "setup":
+                if not get_settings().voice_enabled:
+                    break
+                session = await fin_voice.start(ws, msg)
+                if session is None:
+                    break
+                silence.start(session, tasks)
+            elif session is None:
+                continue
+            elif kind == "prompt":
+                if msg.get("last", True) is False:
+                    continue  # partial speech; wait for the end of the sentence
+                silence.heard()
+                t = asyncio.create_task(session.on_prompt(str(msg.get("voicePrompt", ""))[:2000]))
+                tasks.add(t)
+                t.add_done_callback(tasks.discard)
+            elif kind == "interrupt":
+                silence.heard()
+                session.on_interrupt(str(msg.get("utteranceUntilInterrupt", ""))[:500])
+            elif kind == "dtmf":
+                silence.heard()
+                t = asyncio.create_task(session.on_dtmf(str(msg.get("digit", ""))))
+                tasks.add(t)
+                t.add_done_callback(tasks.discard)
+            elif kind == "error":
+                log.warning("relay error on %s: %s", session.ref, str(msg.get("description", ""))[:200])
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        log.exception("relay failed")
+    finally:
+        silence.stop()
+        if tasks:
+            await asyncio.wait(tasks, timeout=20)
+        if session:
+            await session.finish()
+        try:
+            await ws.close()
+        except RuntimeError:
+            pass
+
+
+class Silence:
+    """Rule E9: no clear speech for a while. Ask once if the caller is still there; the second time, end the call politely."""
+
+    def __init__(self):
+        self.task: asyncio.Task | None = None
+        self.last = 0.0
+        self.strikes = 0
+
+    def start(self, session: "fin_voice.CallSession", tasks: set) -> None:
+        rule = next((r for r in session.agent.get("rules", []) if r.get("code") == "E9"), None)
+        limit = float(rule["value"]) if rule and isinstance(rule.get("value"), (int, float)) else 10.0
+        self.last = asyncio.get_running_loop().time()
+        self.task = asyncio.create_task(self._watch(session, limit + 6.0))  # + time for the greeting or reply to play
+
+    def heard(self) -> None:
+        self.last = asyncio.get_running_loop().time()
+        self.strikes = 0
+
+    async def _watch(self, session, limit: float) -> None:
+        loop = asyncio.get_running_loop()
+        while not session.finished:
+            await asyncio.sleep(1)
+            if session.busy or session.lock.locked():
+                self.last = loop.time()  # count from the end of Fin's reply
+                continue
+            if loop.time() - self.last < limit:
+                continue
+            self.strikes += 1
+            self.last = loop.time()
+            if self.strikes == 1:
+                await session.send("Are you still there?", last=True)
+                session.line("a", "Are you still there?")
+            else:
+                bye = "I can't hear you, so I'll end the call now. Please call back any time. Goodbye."
+                await session.send(bye, last=True)
+                session.line("a", bye)
+                await session.save_live()
+                await asyncio.sleep(6)
+                await session.ws.send_text(json.dumps({"type": "end", "handoffData": json.dumps({"action": "hangup"})}))
+                return
+
+    def stop(self) -> None:
+        if self.task:
+            self.task.cancel()
+
+
+_background: set[asyncio.Task] = set()
+
+
+def _later(fn, *args, delay: float = 15.0) -> None:
+    async def run():
+        await asyncio.sleep(delay)
+        try:
+            await asyncio.to_thread(fn, *args)
+        except Exception:
+            log.exception("voice: background job failed")
+    t = asyncio.create_task(run())
+    _background.add(t)
+    t.add_done_callback(_background.discard)
+
+
+@router.post("/after")
+async def after(request: Request, ref: str = ""):
+    """The <Connect> ended: Fin asked for a transfer, the call should end, or the socket dropped."""
+    p = await signed_form(request)
+    s = get_settings()
+    try:
+        data = json.loads(p.get("HandoffData") or "{}")
+    except ValueError:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    call = await asyncio.to_thread(db.one_row, "SELECT ref, status, provider_sid FROM calls WHERE ref = %s", (ref,)) if ref else None
+    if call and call["status"] == "live" and p.get("CallSid") == call["provider_sid"]:
+        _later(fin_voice.finalize, ref)  # normally the closing socket does this first; this catches a socket that never opened
+    if data.get("action") == "transfer" and s.owner_phone and s.twilio_phone_number:
+        esc = str(data.get("esc", ""))[:20]
+        done = escape(phone.public_url("/api/voice/dial-done", {"ref": ref, "esc": esc}))
+        return twiml(f'<Response><Dial timeout="25" callerId="{escape(s.twilio_phone_number)}" action="{done}">'
+                     f'{escape(s.owner_phone)}</Dial></Response>')
+    if data.get("action") == "voicemail":
+        return twiml(f"<Response>{_voicemail(p.get('From', ''))}</Response>")
+    if p.get("SessionStatus") == "failed" or p.get("ErrorCode"):
+        log.warning("call %s: relay ended with %s %s", ref, p.get("SessionStatus"), p.get("ErrorCode"))
+        return twiml(f"<Response>{_say('Sorry, something went wrong on our side. Please call back in a few minutes.')}<Hangup/></Response>")
+    return twiml("<Response><Hangup/></Response>")
+
+
+@router.post("/dial-done")
+async def dial_done(request: Request, ref: str = "", esc: str = "", vm: str = ""):
+    """The owner's phone rang. If nobody answered, promise a call back (or take a message when Fin was off)."""
+    p = await signed_form(request)
+    answered = p.get("DialCallStatus") == "completed"
+    caller = request.query_params.get("from", "") or p.get("From", "")
+    if esc:
+        def _mark() -> None:
+            with db.tx() as c:
+                row = c.execute("SELECT * FROM escalations WHERE ref = %s FOR UPDATE", (esc,)).fetchone()
+                if not row:
+                    return
+                data = row["data"] if isinstance(row["data"], dict) else {}
+                tl = list(data.get("timeline", []))
+                if answered:
+                    tl.append(["Answered by the team", "The call was put through", hhmm(now()), "M5 12l5 5L20 7"])
+                    c.execute("UPDATE escalations SET answered = true, status = 'taken', data = %s WHERE id = %s",
+                              (db.jsonb({**data, "timeline": tl}), row["id"]))
+                else:
+                    tl.append(["Callback promised", "Nobody answered the transfer", hhmm(now()), "M12 6v6l4 2"])
+                    c.execute("UPDATE escalations SET callback_promised = true, data = %s WHERE id = %s",
+                              (db.jsonb({**data, "timeline": tl}), row["id"]))
+        await asyncio.to_thread(_mark)
+    if answered:
+        return twiml("<Response><Hangup/></Response>")
+    if vm:
+        return twiml(f"<Response>{_voicemail(caller)}</Response>")
+    return twiml(f"<Response>{_say('Sorry, nobody could answer right now. Someone from the team will call you back within one working day. Goodbye.')}"
+                 f"<Hangup/></Response>")
+
+
+@router.post("/voicemail")
+async def voicemail(request: Request):
+    """A recording is ready: put it in the inbox as a call back request."""
+    p = await signed_form(request)
+    if p.get("RecordingStatus", "completed") != "completed":
+        return Response(status_code=204)
+    caller = request.query_params.get("from", "") or "Unknown number"
+    url = p.get("RecordingUrl", "")
+    secs = int(p.get("RecordingDuration", "0") or 0)
+
+    def _save() -> None:
+        with db.tx() as c:
+            if url and c.execute("SELECT 1 FROM inbox_messages WHERE data->>'recording' = %s", (url,)).fetchone():
+                return
+            body = f"Left a voicemail ({secs} seconds). Listen to it from the link, then call back."
+            c.execute("""INSERT INTO inbox_messages (kind, name, phone, contact, body, facts, replies, data)
+                         VALUES ('Call back', %s, %s, %s, %s, %s, %s, %s)""",
+                      ("Voicemail from " + caller, caller, caller, body,
+                       db.jsonb([["About", "Voicemail"], ["Length", f"{secs} s"], ["Booked by", "Phone line, after hours"]]),
+                       db.jsonb([f"Hi, this is Amina from DeepWork returning your call. When is a good time to talk?"]),
+                       db.jsonb({"ini": "VM", "call": True, "recording": url + ".mp3" if url else ""})))
+            mail.callback_email(c, "Voicemail", caller, "as soon as you can", "Voicemail left on the phone line")
+    await asyncio.to_thread(_save)
+    mail.send_pending()
+    return Response(status_code=204)
+
+
+@router.post("/status")
+async def status(request: Request):
+    """Status updates for calls the server placed (owner alerts and ring-and-connect). Logged only."""
+    p = await signed_form(request)
+    log.info("outbound call %s: %s", p.get("CallSid", "")[:40], p.get("CallStatus", ""))
+    return Response(status_code=204)

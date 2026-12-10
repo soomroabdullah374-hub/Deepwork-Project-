@@ -347,6 +347,7 @@ class CallSession:
         extra = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"} if s.anthropic_fallbacks else {}
         reply_parts: list[str] = []
         filler_sent = False
+        before = len(self.messages) - (2 if notes else 1)  # where this turn started, to undo it if Claude fails
         try:
             for _round in range(6):
                 json_retries = 0
@@ -354,7 +355,7 @@ class CallSession:
                     try:
                         async with assistant.client().beta.messages.stream(
                             model=s.anthropic_model, max_tokens=4000, system=self.system, tools=TOOLS, messages=self.messages,
-                            cache_control={"type": "ephemeral"}, output_config={"effort": "low"}, **extra,
+                            cache_control={"type": "ephemeral"}, output_config={"effort": s.anthropic_effort}, **extra,
                         ) as stream:
                             async for ev in stream:
                                 if ev.type == "text" and ev.text:
@@ -376,14 +377,18 @@ class CallSession:
                         json_retries += 1
                         if json_retries > 2:
                             raise
-                content = _echo(msg.content)
-                self.messages.append({"role": "assistant", "content": content})
                 if msg.stop_reason == "refusal":
+                    if _round == 0:
+                        del self.messages[before:]  # leave the declined turn out of the history
                     if not reply_parts:
                         sorry = "Sorry, I can't help with that on this line. Would you like me to pass you to a person?"
                         await self.send(sorry, last=False)
                         reply_parts.append(sorry)
                     break
+                content = _echo(msg.content)
+                if not content:
+                    break
+                self.messages.append({"role": "assistant", "content": content})
                 uses = [b for b in content if getattr(b, "type", "") == "tool_use"]
                 if not uses:
                     break
@@ -405,13 +410,20 @@ class CallSession:
                     reply_parts = []
         except (anthropic.APIError, RuntimeError, ValueError) as e:
             log.error("call %s: Claude failed (%s); handing over", self.ref, e.__class__.__name__)
-            sorry = "Sorry, I'm having trouble on my side. Let me get someone from the team for you."
-            await self.send(sorry, last=True)
-            self.line("a", sorry)
-            await asyncio.to_thread(self.escalate, "E10", "Technical problem", "Fin could not reply because of a technical problem.", "")
-            self.busy = False
-            await self.save_live()
-            return
+            del self.messages[before:]  # this turn never finished: drop it so the history stays valid
+            try:
+                await asyncio.to_thread(self.escalate, "E10", "Technical problem", "Fin could not reply because of a technical problem.", text)
+            except Exception:
+                log.exception("call %s: could not record the escalation", self.ref)
+            if self.handoff:
+                sorry = "Sorry, I'm having trouble on my side. Let me get someone from the team for you."
+            else:
+                sorry = ("Sorry, I'm having trouble on my side. Someone from the team will call you back on this number "
+                         "within one working day. Goodbye.")
+                self.hangup = True
+            self.drop = False
+            await self.send(sorry, last=False)
+            reply_parts.append(sorry)
         text_out = "".join(reply_parts).strip()
         await self.send("", last=True)
         if text_out:
@@ -488,8 +500,10 @@ class CallSession:
         limit = next((r["value"] for r in self.agent.get("rules", []) if r["code"] == "E8" and isinstance(r.get("value"), (int, float))), None)
         total = sum(c or 0 for _, c in items)
         force = ""
-        if limit and total > limit * 100 or len(items) > 20:
+        if limit and total > limit * 100:
             force = f"The total is over the ${limit:,} limit for orders taken by phone."
+        elif len(items) > 20:
+            force = "More than 20 items in one order taken by phone."
         email = email.strip() if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email.strip()) else None
         with db.tx() as c:
             o = orders.create_order(c, name=customer_name.strip()[:120] or "Phone caller", source="Phone", items=items, email=email,
