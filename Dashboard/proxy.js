@@ -4,7 +4,7 @@ import { NextResponse } from 'next/server';
 // every request; this only sends visitors without a session to the sign-in screen first.
 export function proxy(request) {
   const { pathname, search } = request.nextUrl;
-  if (pathname === '/login') return NextResponse.next();
+  if (pathname === '/login' || pathname.startsWith('/api/')) return NextResponse.next();
   if (request.cookies.get('dw_session')?.value) return NextResponse.next();
   const url = request.nextUrl.clone();
   url.pathname = '/login';

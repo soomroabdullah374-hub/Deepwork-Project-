@@ -486,14 +486,18 @@ def save_agent(body: AgentIn, user: dict = Depends(current_user)):
 
 
 class PauseIn(BaseModel):
-    minutes: int = Field(ge=0, le=24 * 60)
+    minutes: int = Field(default=0, ge=0, le=24 * 60)
+    until_resumed: bool = False  # the switch in the side menu: paused until someone switches Fin back on
 
 
 @router.post("/agent/pause")
 def pause_agent(body: PauseIn, user: dict = Depends(current_user)):
     """Pause Fin: new calls go to voicemail until the time runs out. 0 minutes resumes now."""
     a = settings_store.get("agent")
-    a["paused_until"] = (now() + timedelta(minutes=body.minutes)).isoformat() if body.minutes else None
+    if body.until_resumed:
+        a["paused_until"] = "9999-12-31T00:00:00+00:00"
+    else:
+        a["paused_until"] = (now() + timedelta(minutes=body.minutes)).isoformat() if body.minutes else None
     settings_store.put("agent", a, user["name"])
     return {"paused_until": a["paused_until"]}
 

@@ -1,4 +1,5 @@
 import './globals.css';
+import Toaster from '@/components/Toaster';
 
 export const metadata = {
   title: 'DeepWork dashboard',
@@ -25,7 +26,10 @@ export default function RootLayout({ children }) {
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="" />
         <link rel="stylesheet" href={FONTS} />
       </head>
-      <body>{children}</body>
+      <body>
+        {children}
+        <Toaster />
+      </body>
     </html>
   );
 }

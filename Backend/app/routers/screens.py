@@ -46,8 +46,34 @@ def nav_data(user: dict) -> dict:
             (SELECT count(*) FROM orders WHERE status IN ('New', 'Needs review')) AS orders,
             (SELECT count(*) FROM inbox_messages WHERE status = 'open') AS inbox""").fetchone()
         top = top_data(c, user, r)
+        p = c.execute("""SELECT (SELECT count(*) FROM calls WHERE started_at > now() - interval '14 days') AS calls,
+                                (SELECT count(*) FROM orders WHERE source = 'Phone' AND status <> 'Cancelled'
+                                   AND created_at > now() - interval '14 days') AS phone""").fetchone()
+        month0 = local_midnight(today_local().replace(day=1))
+        used = c.execute("SELECT coalesce(sum(duration_sec), 0) AS s FROM calls WHERE started_at >= %s", (month0,)).fetchone()["s"]
+    agent = settings_store.get("agent")
+    biz = settings_store.get("business")
+    paused_until = agent.get("paused_until")
+    paused = False
+    if paused_until:
+        try:
+            paused = datetime.fromisoformat(paused_until) > now()
+        except ValueError:
+            paused = False
+    t = today_local()
+    nxt = (t.replace(day=28) + timedelta(days=4)).replace(day=1)
+    used_min = round(used / 60)
+    pace = round(used_min / t.day * (nxt - t.replace(day=1)).days) if t.day else used_min
+    limit = int(biz.get("minutes_limit") or 1000)
+    fin = {"paused": paused, "until": paused_until if paused else None, "forever": bool(paused and paused_until.startswith("9999")),
+           "version": agent.get("version", 1), "live": r["live"]}
+    minutes = {"used": used_min, "limit": limit, "alert": int(biz.get("minutes_alert") or round(limit * 0.8)),
+               "renews": f"{nxt.day} {MONTHS[nxt.month - 1]}", "renews_long": f"{nxt.day} {nxt.strftime('%B')}", "pace": pace}
+    reply = top["stats"][3][1]
+    # shown on the sign-in screen of this browser next time (kept in the browser, never sent to anyone)
+    pulse = [str(p["calls"]), str(p["phone"]), reply]
     return {"user": {"name": user["name"], "role": user["role"], "email": user["email"], "ini": initials(user["name"])},
-            "counts": r, "top": top}
+            "counts": r, "top": top, "pulse": pulse, "fin": fin, "minutes": minutes}
 
 
 def _spark7(c, sql: str) -> list:
