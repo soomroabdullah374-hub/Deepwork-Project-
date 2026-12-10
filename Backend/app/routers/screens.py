@@ -73,7 +73,13 @@ def nav_data(user: dict) -> dict:
     # shown on the sign-in screen of this browser next time (kept in the browser, never sent to anyone)
     pulse = [str(p["calls"]), str(p["phone"]), reply]
     return {"user": {"name": user["name"], "role": user["role"], "email": user["email"], "ini": initials(user["name"])},
-            "counts": r, "top": top, "pulse": pulse, "fin": fin, "minutes": minutes}
+            "counts": r, "top": top, "pulse": pulse, "fin": fin, "minutes": minutes, "clock": _clock()}
+
+
+def _clock() -> dict:
+    """The business's local time for the clock in the top bar (seconds since midnight, zone abbreviation)."""
+    lt = local(now())
+    return {"sec": lt.hour * 3600 + lt.minute * 60 + lt.second, "abbr": lt.strftime("%Z"), "tz": tz().key}
 
 
 def _spark7(c, sql: str) -> list:
@@ -219,7 +225,7 @@ def top_data(c, user: dict, counts: dict) -> dict:
             sub += f" {cb['name']} is also waiting for a call back."
         banner = {"ref": esc["ref"], "name": esc["customer_name"], "sub": sub,
                   "wait": int((now() - esc["created_at"]).total_seconds()), "sla": int(d.get("sla_sec") or 1800)}
-    return {"stats": stats, "ticker": tick[:6], "notes": notes, "palette": pal, "banner": banner}
+    return {"stats": stats, "ticker": tick[:6], "notes": notes, "palette": pal, "banner": banner, "waiting": waiting}
 
 
 @router.get("/nav")
@@ -245,9 +251,14 @@ def order_tuples(c, where: str = "status <> 'Cancelled'", params: tuple = (), li
     if ids:
         for it in c.execute("SELECT order_id, name, price_cents FROM order_items WHERE order_id = ANY(%s) ORDER BY order_id, position", (ids,)):
             items[it["order_id"]].append([it["name"], dollars(it["price_cents"]) if it["price_cents"] is not None else None])
-        for ev in c.execute("SELECT order_id, kind, from_status, to_status, text, actor, created_at FROM order_events WHERE order_id = ANY(%s) ORDER BY created_at DESC", (ids,)):
+        for ev in c.execute("SELECT id, order_id, kind, from_status, to_status, text, actor, created_at FROM order_events WHERE order_id = ANY(%s) ORDER BY created_at DESC, id DESC", (ids,)):
             events[ev["order_id"]].append(ev)
     nums = [r["number"] for r in rows]
+    refs = [r["call_ref"] for r in rows if r["call_ref"]]
+    calls_by_ref = {}
+    if refs:
+        for cl in c.execute("SELECT ref, duration_sec, summary FROM calls WHERE ref = ANY(%s)", (refs,)):
+            calls_by_ref[cl["ref"]] = cl
     mails = defaultdict(list)
     if nums:
         for m in c.execute("SELECT ref, kind, status, created_at FROM email_log WHERE ref = ANY(%s) ORDER BY created_at DESC", (nums,)):
@@ -258,24 +269,27 @@ def order_tuples(c, where: str = "status <> 'Cancelled'", params: tuple = (), li
         for ev in events[r["id"]]:
             if ev["kind"] == "created":
                 who = "Fin, on a phone call" if r["source"] == "Phone" else ("Website form" if r["source"] == "Website" else ev["actor"])
-                log.append([ev["created_at"], {"text": "Order created", "who": who}])
+                log.append([ev["created_at"], 0, {"text": "Order created", "who": who}])
             elif ev["kind"] == "status" and ev["from_status"]:
-                log.append([ev["created_at"], {"text": f"Moved from {ev['from_status']} to {ev['to_status']}", "who": ev["actor"]}])
+                log.append([ev["created_at"], 2 + ev["id"], {"text": f"Moved from {ev['from_status']} to {ev['to_status']}", "who": ev["actor"]}])
             else:
-                log.append([ev["created_at"], {"text": ev["text"], "who": ev["actor"]}])
+                log.append([ev["created_at"], 2 + ev["id"], {"text": ev["text"], "who": ev["actor"]}])
         for m in mails[r["number"]]:
             if m["kind"].startswith("Customer"):
                 text = "Confirmation emailed to the customer" if m["status"] in ("Sent", "Delivered") else f"Confirmation email {m['status'].lower()}"
             else:
                 text = "Owner alert sent to the team" if m["status"] in ("Sent", "Delivered") else f"Owner alert {m['status'].lower()}"
-            log.append([m["created_at"], {"text": text, "who": "Automatic"}])
-        log.sort(key=lambda x: x[0], reverse=True)
-        log_out = [dict(x[1], t=(hhmm(x[0]) if day_offset(x[0]) == 0 else day_month(x[0]))) for x in log]
+            log.append([m["created_at"], 1, {"text": text, "who": "Automatic"}])
+        # newest first; within one moment: what people did, then emails, then "Order created"
+        log.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        log_out = [dict(x[2], t=(hhmm(x[0]) if day_offset(x[0]) == 0 else day_month(x[0]))) for x in log]
         when = when_label(r["created_at"], with_time=day_offset(r["created_at"]) == 0)
         out.append([r["number"], r["customer_name"], items[r["id"]], r["status"], r["source"], when, r["review_reason"],
                     hours_since(r["created_at"]), r["paid_state"], log_out,
                     {"email": r["email"] or "", "phone": r["phone"] or "", "call": r["call_ref"] or "", "due": day_month(r["due_date"]) if r["due_date"] else "",
-                     "brief": r["brief"] or {}}])
+                     "brief": r["brief"] or {}, "pay": r["payment_method"] or "",
+                     "callLen": mmss(calls_by_ref[r["call_ref"]]["duration_sec"]) if r["call_ref"] in calls_by_ref else "",
+                     "callSum": calls_by_ref[r["call_ref"]]["summary"] if r["call_ref"] in calls_by_ref else ""}])
     return out
 
 
@@ -292,12 +306,45 @@ def pipeline(c) -> tuple[dict, dict]:
     return counts, {k: money(v) if v else "$0" for k, v in vals.items()}
 
 
+AREA_INK = {"Development": "#B5532F", "AI": "#5E4A7A", "Data": "#38668F", "Video": "#5A6B44", "Animation": "#5A6B44",
+            "Design": "#38668F", "More": "#C99A2E"}
+
+
+def service_marks(c) -> tuple[dict, list]:
+    """Colour, letter and usual delivery time for each catalogue service, and the list for the new order form."""
+    marks, pick = {}, []
+    for sv in c.execute("SELECT name, area, days, price_cents, availability FROM services ORDER BY sort, id"):
+        name = sv["name"]
+        low = name.lower()
+        letter = ("W" if sv["area"] == "Development" else "AI" if sv["area"] == "AI" else "A" if "podcast" in low
+                  else "R" if "maintenance" in low or "retainer" in low else name[0].upper())
+        days = ("monthly" if "maintenance" in low or "retainer" in low else "quoted" if sv["price_cents"] is None
+                else f"{sv['days']} day{'s' if sv['days'] != 1 else ''}" if sv["days"] else "")
+        marks[name] = [AREA_INK.get(sv["area"], "#5E5D59"), letter, days]
+        if sv["availability"] != "paused":
+            pick.append([name, dollars(sv["price_cents"]) if sv["price_cents"] is not None else None])
+    return marks, pick
+
+
 @router.get("/orders")
 def orders_screen(user: dict = Depends(current_user)):
     with db.tx() as c:
-        B = order_tuples(c)
+        # open orders, plus the ones cancelled in the last two weeks so the team can see what happened to them
+        B = order_tuples(c, "status <> 'Cancelled' OR updated_at > now() - interval '14 days'")
         counts, vals = pipeline(c)
-    return {"B": B, "counts": counts, "vals": vals, "nav": nav_data(user)}
+        marks, pick = service_marks(c)
+        h = c.execute("""SELECT count(DISTINCT o.id) AS n, coalesce(sum(i.price_cents), 0) AS priced
+                         FROM orders o LEFT JOIN order_items i ON i.order_id = o.id
+                         WHERE o.created_at > now() - interval '14 days' AND o.status <> 'Cancelled'""").fetchone()
+        quotes = c.execute("""SELECT count(*) AS n FROM orders o WHERE o.status NOT IN ('Delivered', 'Cancelled')
+                              AND EXISTS (SELECT 1 FROM order_items i WHERE i.order_id = o.id AND i.price_cents IS NULL)""").fetchone()["n"]
+        avg = c.execute("""SELECT avg(extract(epoch FROM e.created_at - o.created_at)) / 86400 AS d
+                           FROM orders o JOIN order_events e ON e.order_id = o.id AND e.to_status = 'Delivered'
+                           WHERE e.created_at > now() - interval '180 days'""").fetchone()["d"]
+    head = (f"{h['n']} order{'s' if h['n'] != 1 else ''} in 14 days · {money(h['priced'])} priced · "
+            f"{quotes} waiting for a quote")
+    return {"B": B, "counts": counts, "vals": vals, "svc": marks, "catalogue": pick, "head": head,
+            "avg_days": f"{float(avg):.1f} days" if avg else "not known yet", "nav": nav_data(user)}
 
 
 # ---------------------------------------------------------------- calls
