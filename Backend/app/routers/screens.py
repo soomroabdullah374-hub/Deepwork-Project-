@@ -480,7 +480,7 @@ DEFAULT_CHECKS = [
 ]
 
 
-HEADLINE = {"Order taken": "ordered by phone", "Question answered": "called with a question", "Hung up early": "hung up early",
+HEADLINE = {"Order taken": "ordered by phone", "Question answered": "asked a question", "Hung up early": "hung up early",
             "Call back booked": "booked a call back", "Handed to a person": "asked for a person"}
 
 
@@ -542,7 +542,8 @@ def _mood(sent: list) -> dict:
             "text": f"{'Calm' if low >= 0 else 'Tense at times' if low >= -1 else 'Upset at times'}, ended {word(b)}",
             "points": " ".join(f"{k * 30},{y:.1f}" for k, y in enumerate(ys)), "endY": round(ys[-1], 1),
             "tone": "g" if b > 0 else "r" if b < 0 else "n",
-            "ribbon": [round(max(0.0, min(1.0, (v + 2) / 4)), 2) for v in _stretch(sent, 24)]}
+            # -1 upset .. 0 neutral .. 1 pleased, one value per slice of the call
+            "ribbon": [round(max(-1.0, min(1.0, v / 2)), 2) for v in _stretch(sent, 24)]}
 
 
 @router.get("/call")

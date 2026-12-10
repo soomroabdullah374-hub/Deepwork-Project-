@@ -115,7 +115,7 @@ async def incoming(request: Request):
     record = ""
     if s.record_calls:
         rec_cb = escape(phone.public_url("/api/voice/recording", {"ref": ref}))
-        record = f'<Start><Recording recordingStatusCallback="{rec_cb}" recordingStatusCallbackEvent="completed" trim="trim-silence"/></Start>'
+        record = f'<Start><Recording recordingStatusCallback="{rec_cb}" recordingStatusCallbackEvent="completed" trim="do-not-trim"/></Start>'
     return twiml(
         f'<Response>{record}<Connect action="{after}">'
         f'<ConversationRelay url="{escape(_ws_url())}" welcomeGreeting="{escape(greeting)}" language="{escape(s.voice_language)}" '

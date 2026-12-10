@@ -52,6 +52,8 @@ export function screen(name, params) {
  * poll() repeats that every few seconds while the tab is visible.
  */
 export function attachData(component, name, params) {
+  // React's strict mode mounts, unmounts and mounts again: start each mount fresh
+  component.__gone = false;
   component.reload = async () => {
     try {
       const d = await screen(name, typeof params === 'function' ? params() : params);

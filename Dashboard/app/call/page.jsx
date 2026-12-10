@@ -11,7 +11,7 @@ export default async function DashCallPage({ searchParams }) {
   const data = await getScreen('call', { ref }, '/call' + (ref ? '?ref=' + encodeURIComponent(ref) : ''));
   return (
     <Screen nav={data.nav} error={data.error}>
-      <DashCall key={data.ref || ref} data={data} query={query} />
+      <DashCall key={(data.call && data.call.ref) || ref} data={data} query={query} />
     </Screen>
   );
 }
