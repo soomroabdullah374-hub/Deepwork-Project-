@@ -1,0 +1,20 @@
+/* Site-wide rules. Each screen brings its own styles from the design. */
+html {
+  -webkit-text-size-adjust: 100%;
+}
+body {
+  margin: 0;
+}
+
+/* The home page has a desktop design and a separate phone design. */
+.dw-only-mobile {
+  display: none;
+}
+@media (max-width: 640px) {
+  .dw-only-desktop {
+    display: none;
+  }
+  .dw-only-mobile {
+    display: block;
+  }
+}

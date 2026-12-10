@@ -1,0 +1,185 @@
+"""Endpoints for the public website: order tracking, the project form, contact messages, call-backs and the chat."""
+import re
+from datetime import date
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, EmailStr, Field
+
+from .. import db
+from ..deps import chat_limit, forms_limit, lookup_limit
+from ..services import assistant, callbacks, orders
+from ..services import email as mail
+from ..timefmt import day_month, WEEKDAYS, MONTHS
+
+router = APIRouter(prefix="/api/public", tags=["website"])
+
+ORDER_RE = re.compile(r"^DW-\d{4}-\d{4}$")
+# The project form's choices: [label, starting price in dollars (0 = quote), typical days]
+PROJECT_TYPES = [
+    ["Website", 450, 10], ["Online store", 2400, 21], ["AI chatbot or voice agent", 1200, 14], ["Dashboard or data", 850, 10],
+    ["Video editing", 200, 4], ["Animation", 150, 12], ["Brand or graphic design", 300, 7], ["App or UI/UX design", 600, 10],
+    ["Something else", 0, 0],
+]
+GOALS = ["More sales or bookings", "Look more professional", "Save time", "Launch something new", "Something else"]
+BUDGETS = ["Under $500", "$500 to $1,500", "$1,500 to $5,000", "$5,000 or more", "Not sure yet"]
+TIMINGS = ["As soon as possible", "Within two weeks", "Within a month", "I am flexible"]
+STATUS_COLORS = {"New": ["#EFEDE6", "#5E5D59"], "Needs review": ["#EFEDE6", "#5E5D59"], "Confirmed": ["#E4EEF7", "#38668F"],
+                 "In progress": ["#FBEDE6", "#8A3E22"], "In review": ["#F3EEF8", "#5E4A7A"], "Delivered": ["#EEF3E8", "#3F4B30"]}
+
+
+@router.get("/orders/{number}", dependencies=[Depends(lookup_limit)])
+def track_order(number: str):
+    number = number.strip().upper()
+    if not ORDER_RE.match(number):
+        raise HTTPException(404, "We could not find that order number.")
+    view = orders.tracking_view(number)
+    if not view:
+        raise HTTPException(404, "We could not find that order number.")
+    # Extra fields for the chat widget's order card
+    with db.tx() as c:
+        o = c.execute("SELECT id, due_date FROM orders WHERE number = %s", (number,)).fetchone()
+        note = c.execute("SELECT text FROM order_events WHERE order_id = %s AND kind = 'note' ORDER BY created_at DESC LIMIT 1", (o["id"],)).fetchone()
+    due = o["due_date"]
+    view.update({
+        "number": number,
+        "service": " + ".join(i[0] for i in view["items"]) or "Your project",
+        "ini": "".join(w[0] for w in view["coord"].split()[:2]).upper(),
+        "note": note["text"] if note else view["headline"] + ".",
+        "eta": f"{WEEKDAYS[due.weekday()]} {due.day} {MONTHS[due.month - 1]}" if due else "To be confirmed",
+        "colors": STATUS_COLORS.get(view["status"], ["#EFEDE6", "#5E5D59"]),
+    })
+    return view
+
+
+class ProjectRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    picks: list[int] = Field(min_length=1, max_length=9)
+    goal: int = Field(ge=0, lt=len(GOALS))
+    vibe: list[str] = Field(default_factory=list, max_length=3)
+    budget: int = Field(ge=0, lt=len(BUDGETS))
+    when: int = Field(ge=0, lt=len(TIMINGS))
+    desc: str = Field(min_length=20, max_length=5000)
+    email: EmailStr
+    phone: str = Field(default="", max_length=40)
+    agree: bool
+
+
+@router.post("/requests", dependencies=[Depends(forms_limit)])
+def project_request(body: ProjectRequest, tasks: BackgroundTasks):
+    if not body.agree:
+        raise HTTPException(422, "Tick the box to send your request.")
+    picks = sorted({p for p in body.picks if 0 <= p < len(PROJECT_TYPES)})
+    if not picks:
+        raise HTTPException(422, "Pick at least one thing to make.")
+    rush = body.when == 0
+    items = [(PROJECT_TYPES[p][0], PROJECT_TYPES[p][1] * 100 if PROJECT_TYPES[p][1] else None) for p in picks]
+    base = sum(c or 0 for _, c in items)
+    if rush and base:
+        items.append(("Rush delivery (+25%)", round(base * 0.25)))
+    brief = {"goal": GOALS[body.goal], "feel": body.vibe[:3], "budget": BUDGETS[body.budget], "timing": TIMINGS[body.when],
+             "about": body.desc.strip(), "making": [PROJECT_TYPES[p][0] for p in picks]}
+    reason = "Sent through the project form. A person confirms the scope and sends a written quote."
+    if any(c is None for _, c in items):
+        reason = "Includes custom work that a person must quote."
+    with db.tx() as c:
+        order = orders.create_order(c, name=body.name.strip(), source="Website", items=items, email=str(body.email),
+                                    phone=body.phone.strip() or None, brief=brief, force_review=reason, rush=rush, actor="Website")
+        its = orders.items_for(c, [order["id"]])[order["id"]]
+        mail.order_emails(c, order, its)
+    tasks.add_task(mail.send_pending)
+    return {"number": order["number"], "status": order["status"]}
+
+
+class ContactMessage(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    topic: str = Field(default="Something else", max_length=60)
+    body: str = Field(min_length=2, max_length=5000)
+    email: EmailStr
+
+
+@router.post("/contact", dependencies=[Depends(forms_limit)])
+def contact(body: ContactMessage, tasks: BackgroundTasks):
+    name = body.name.strip()
+    found = re.search(r"DW-\d{4}-\d{4}", body.body.upper())
+    facts = [["About", body.topic], ["Came from", "Contact form"]]
+    if found:
+        facts.insert(0, ["Order", found.group(0)])
+    first = name.split()[0]
+    replies = [
+        f"Hi {first}, thanks for your message. I'll look into it and get back to you today. Amina, DeepWork",
+        f"Hello {first}. Thanks for getting in touch. Could you tell me a little more so I can help? Amina",
+        f"Hi {first}! Got your message, on it. Amina",
+    ]
+    ini = "".join(w[0] for w in name.split()[:2]).upper()
+    with db.tx() as c:
+        c.execute(
+            """INSERT INTO inbox_messages (kind, name, email, contact, body, facts, replies, data, order_number)
+               VALUES ('Message', %s, %s, %s, %s, %s, %s, %s, %s)""",
+            (name, str(body.email), str(body.email), body.body.strip(), db.jsonb(facts), db.jsonb(replies), db.jsonb({"ini": ini}),
+             found.group(0) if found else None))
+        mail.message_email(c, name, str(body.email), body.topic, body.body.strip())
+    tasks.add_task(mail.send_pending)
+    return {"ok": True}
+
+
+@router.get("/callbacks/availability", dependencies=[Depends(lookup_limit)])
+def callback_availability(start: date | None = Query(default=None), days: int = Query(default=14, ge=1, le=60)):
+    return callbacks.availability(start, days)
+
+
+class CallbackBooking(BaseModel):
+    name: str = Field(default="", max_length=120)
+    phone: str = Field(min_length=6, max_length=40)
+    date: date
+    time: str = Field(pattern=r"^\d\d:\d\d$")
+    topic: str = Field(default="", max_length=120)
+    source: str = Field(default="website", pattern=r"^(website|assistant|contact|callback)$")
+
+
+@router.post("/callbacks", dependencies=[Depends(forms_limit)])
+def book_callback(body: CallbackBooking, tasks: BackgroundTasks):
+    try:
+        out = callbacks.book(name=body.name, phone=body.phone, day=body.date, hhmm=body.time, topic=body.topic, source=body.source)
+    except callbacks.SlotTaken as e:
+        raise HTTPException(409, str(e))
+    except callbacks.BadSlot as e:
+        raise HTTPException(422, str(e))
+    tasks.add_task(mail.send_pending)
+    return out
+
+
+class ChatIn(BaseModel):
+    message: str = Field(min_length=1, max_length=1000)
+    session_id: str | None = None
+    page: str = Field(default="", max_length=200)
+
+
+@router.post("/assistant", dependencies=[Depends(chat_limit)])
+async def chat(body: ChatIn):
+    return await assistant.reply(body.message, body.session_id, body.page)
+
+
+class RateIn(BaseModel):
+    message_id: int
+    session_id: str
+    value: int
+
+
+@router.post("/assistant/rate", dependencies=[Depends(chat_limit)])
+def chat_rate(body: RateIn):
+    return {"ok": assistant.rate(body.message_id, body.session_id, body.value)}
+
+
+@router.get("/catalogue")
+def public_catalogue():
+    rows = db.all_rows("SELECT code, name, area, price_label, days, availability FROM services WHERE availability <> 'paused' ORDER BY sort, id")
+    return {"services": rows}
+
+
+@router.get("/site")
+def site_settings():
+    """Website texts the owner edits in the dashboard (headline, phone number, banners)."""
+    from ..services import settings_store
+    w = settings_store.get("website")
+    live = db.one_row("SELECT count(*) AS n FROM calls WHERE status = 'live'")["n"]
+    return {k: w.get(k) for k in ("hl", "sub", "phone", "tg", "bannerText")} | {"live_calls": live}

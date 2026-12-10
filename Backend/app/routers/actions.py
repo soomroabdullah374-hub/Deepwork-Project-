@@ -1,0 +1,687 @@
+"""Everything the team changes from the dashboard: orders, escalations, inbox, knowledge, catalogue, agent, website,
+settings, emails and calls. Every endpoint needs a signed-in user; business settings need the owner."""
+import re
+from datetime import timedelta
+from typing import Literal
+
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
+from pydantic import BaseModel, EmailStr, Field
+
+from .. import db
+from ..config import get_settings
+from ..deps import current_user, owner_only
+from ..security import make_invite_token
+from ..services import assistant, docs_import, knowledge, orders, phone, settings_store
+from ..services import email as mail
+from ..timefmt import day_month, hhmm, now
+
+router = APIRouter(prefix="/api", tags=["dashboard actions"])
+
+ICON_PHONE = ("M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 "
+              "2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7")
+ICON_CHECK = "M20 6 9 17l-5-5"
+ICON_UNDO = "M3 7v6h6M21 17a9 9 0 0 0-15-6.7L3 13"
+
+
+def _404(what: str):
+    raise HTTPException(404, f"{what} not found. It may have been removed.")
+
+
+# ---------------------------------------------------------------- orders
+
+class OrderPatch(BaseModel):
+    status: str | None = None
+    reason: str | None = Field(default=None, max_length=500)   # why it was cancelled
+    paid: int | None = Field(default=None, ge=0, le=2)          # 0 not paid, 1 deposit, 2 in full
+    note: str | None = Field(default=None, max_length=1000)     # shown on the customer's tracking page
+
+
+def _event(c, order_id: int, text: str, actor: str) -> None:
+    c.execute("INSERT INTO order_events (order_id, kind, text, actor) VALUES (%s, 'note', %s, %s)", (order_id, text, actor))
+
+
+def _move(c, number: str, to: str, actor: str) -> dict | None:
+    """Move an order and tell the customer when it reaches a step they care about."""
+    before = c.execute("SELECT status FROM orders WHERE number = %s", (number,)).fetchone()
+    if not before:
+        return None
+    o = orders.move(c, number, to, actor)
+    if before["status"] != to:
+        mail.status_email(c, o)
+    return o
+
+
+@router.patch("/orders/{number}")
+def update_order(number: str, body: OrderPatch, tasks: BackgroundTasks, user: dict = Depends(current_user)):
+    number = number.strip().upper()
+    if body.status and body.status not in orders.STATUSES:
+        raise HTTPException(422, "Unknown status.")
+    if body.status == "Cancelled" and not (body.reason or "").strip():
+        raise HTTPException(422, "Say why you are cancelling. The customer may ask.")
+    with db.tx() as c:
+        o = c.execute("SELECT * FROM orders WHERE number = %s", (number,)).fetchone()
+        if not o:
+            _404("Order")
+        if body.status and body.status != o["status"]:
+            o = _move(c, number, body.status, user["name"])
+            if body.status == "Cancelled":
+                _event(c, o["id"], "Cancelled: " + body.reason.strip(), user["name"])
+        if body.paid is not None and body.paid != o["paid_state"]:
+            c.execute("UPDATE orders SET paid_state = %s, updated_at = now() WHERE id = %s", (body.paid, o["id"]))
+            _event(c, o["id"], ["Marked as not paid", "Deposit received", "Paid in full"][body.paid], user["name"])
+        if body.note and body.note.strip():
+            _event(c, o["id"], body.note.strip(), user["name"])
+    tasks.add_task(mail.send_pending)
+    return {"ok": True, "status": o["status"]}
+
+
+class BulkMove(BaseModel):
+    numbers: list[str] = Field(min_length=1, max_length=200)
+    status: str
+
+
+@router.post("/orders/bulk")
+def bulk_move(body: BulkMove, tasks: BackgroundTasks, user: dict = Depends(current_user)):
+    if body.status not in orders.STATUSES or body.status == "Cancelled":
+        raise HTTPException(422, "Pick a stage to move the orders to.")
+    moved = 0
+    with db.tx() as c:
+        for n in body.numbers:
+            if _move(c, n.strip().upper(), body.status, user["name"]):
+                moved += 1
+    tasks.add_task(mail.send_pending)
+    return {"moved": moved}
+
+
+class ItemIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    price: float | None = Field(default=None, ge=0, le=1_000_000)  # dollars; empty means a quote
+
+
+class OrderIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    email: EmailStr | None = None
+    phone: str = Field(default="", max_length=40)
+    source: Literal["Phone", "Website", "Email"] = "Email"
+    items: list[ItemIn] = Field(min_length=1, max_length=30)
+
+
+@router.post("/orders")
+def create_order(body: OrderIn, tasks: BackgroundTasks, user: dict = Depends(current_user)):
+    """An order typed in by hand, for walk-ins and email requests."""
+    items = [(i.name.strip(), round(i.price * 100) if i.price is not None else None) for i in body.items]
+    with db.tx() as c:
+        o = orders.create_order(c, name=body.name.strip(), source=body.source, items=items, email=str(body.email) if body.email else None,
+                                phone=body.phone.strip() or None, actor=user["name"])
+        mail.order_emails(c, o, orders.items_for(c, [o["id"]])[o["id"]])
+    tasks.add_task(mail.send_pending)
+    return {"number": o["number"], "status": o["status"]}
+
+
+# ---------------------------------------------------------------- escalations
+
+RESOLUTIONS = ("Called back", "Solved on the call", "Callback booked", "No action needed")
+
+
+def _timeline(c, esc_id: int, row: list) -> None:
+    c.execute("""UPDATE escalations SET data = jsonb_set(CASE WHEN jsonb_typeof(data) = 'object' THEN data ELSE '{}'::jsonb END,
+                 '{timeline}', coalesce(data->'timeline', '[]'::jsonb) || %s) WHERE id = %s""", (db.jsonb([row]), esc_id))
+
+
+def _ring_and_connect(customer_phone: str, name: str) -> bool:
+    """Ring the owner's phone, then connect them to the customer."""
+    s = get_settings()
+    if not (s.phone_alerts_enabled and customer_phone and len(re.sub(r"\D", "", customer_phone)) >= 8):
+        return False
+    from html import escape
+    twiml = (f'<Response><Say language="{escape(s.voice_language)}">Connecting you to {escape(name)}.</Say>'
+             f'<Dial callerId="{escape(s.twilio_phone_number)}">{escape(re.sub(r"[^0-9+]", "", customer_phone))}</Dial></Response>')
+    return phone.place_call(s.owner_phone, twiml) is not None
+
+
+@router.post("/escalations/{ref}/take")
+def take_escalation(ref: str, call: bool = True, user: dict = Depends(current_user)):
+    with db.tx() as c:
+        e = c.execute("SELECT * FROM escalations WHERE ref = %s FOR UPDATE", (ref,)).fetchone()
+        if not e:
+            _404("Escalation")
+        if e["status"] == "resolved":
+            raise HTTPException(409, "This one is already resolved.")
+        if e["status"] != "taken":
+            c.execute("UPDATE escalations SET status = 'taken' WHERE id = %s", (e["id"],))
+            _timeline(c, e["id"], [f"Taken by {user['name']}", "Calling the customer back", hhmm(now()), ICON_PHONE])
+    ringing = _ring_and_connect(e["phone"], e["customer_name"]) if call else False
+    return {"ok": True, "ringing": ringing}
+
+
+@router.post("/escalations/{ref}/release")
+def release_escalation(ref: str, user: dict = Depends(current_user)):
+    with db.tx() as c:
+        e = c.execute("SELECT id, status FROM escalations WHERE ref = %s FOR UPDATE", (ref,)).fetchone()
+        if not e:
+            _404("Escalation")
+        if e["status"] == "taken":
+            c.execute("UPDATE escalations SET status = 'open' WHERE id = %s", (e["id"],))
+            _timeline(c, e["id"], [f"Released by {user['name']}", "Back in the queue", hhmm(now()), ICON_UNDO])
+    return {"ok": True}
+
+
+class ResolveIn(BaseModel):
+    resolution: Literal["Called back", "Solved on the call", "Callback booked", "No action needed"]
+    note: str = Field(default="", max_length=1000)
+
+
+@router.post("/escalations/{ref}/resolve")
+def resolve_escalation(ref: str, body: ResolveIn, user: dict = Depends(current_user)):
+    with db.tx() as c:
+        e = c.execute("SELECT * FROM escalations WHERE ref = %s FOR UPDATE", (ref,)).fetchone()
+        if not e:
+            _404("Escalation")
+        note = body.note.strip()
+        c.execute("""UPDATE escalations SET status = 'resolved', resolved_at = now(), resolved_by = %s, resolution = %s WHERE id = %s""",
+                  (user["name"], body.resolution + (f": {note}" if note else ""), e["id"]))
+        _timeline(c, e["id"], [f"Resolved: {body.resolution.lower()}", note or f"By {user['name']}", hhmm(now()), ICON_CHECK])
+    return {"ok": True}
+
+
+@router.post("/escalations/{ref}/reopen")
+def reopen_escalation(ref: str, user: dict = Depends(current_user)):
+    n = db.run("UPDATE escalations SET status = 'open', resolved_at = NULL, resolved_by = NULL, resolution = NULL WHERE ref = %s", (ref,))
+    if not n:
+        _404("Escalation")
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- inbox
+
+def _inbox_row(c, mid: int) -> dict:
+    m = c.execute("SELECT * FROM inbox_messages WHERE id = %s FOR UPDATE", (mid,)).fetchone()
+    if not m:
+        _404("Message")
+    return m
+
+
+def _mark_done(c, m: dict, how: str, user: dict, extra: dict | None = None) -> None:
+    c.execute("UPDATE inbox_messages SET status = 'done', handled_at = now(), handled_by = %s, data = data || %s WHERE id = %s",
+              (user["name"], db.jsonb({"how": how, **(extra or {})}), m["id"]))
+    if m["kind"] == "Call back":
+        c.execute("UPDATE callbacks SET status = 'done' WHERE inbox_id = %s AND status = 'booked'", (m["id"],))
+
+
+class ReplyIn(BaseModel):
+    text: str = Field(min_length=1, max_length=5000)
+
+
+@router.post("/inbox/{mid}/reply")
+def inbox_reply(mid: int, body: ReplyIn, tasks: BackgroundTasks, user: dict = Depends(current_user)):
+    s = get_settings()
+    with db.tx() as c:
+        m = _inbox_row(c, mid)
+        if m["email"]:
+            via = "email"
+            mail.reply_email(c, m["email"], m["name"], body.text, user["name"])
+        elif m["phone"] and s.voice_enabled and s.twilio_phone_number:
+            via = "text"
+        else:
+            raise HTTPException(409, "There is no email for this person and texts are not set up yet. Call them, then mark it done.")
+        _mark_done(c, m, "Replied", user, {"reply": body.text.strip(), "via": via})
+    if via == "text" and not phone.send_sms(m["phone"], body.text.strip()):
+        db.run("UPDATE inbox_messages SET status = 'open', handled_at = NULL, handled_by = NULL WHERE id = %s", (mid,))
+        raise HTTPException(502, "The text could not be sent. Check the phone number and the Twilio settings.")
+    tasks.add_task(mail.send_pending)
+    return {"ok": True, "via": via}
+
+
+class DoneIn(BaseModel):
+    how: str = Field(default="Handled", max_length=40)
+
+
+@router.post("/inbox/{mid}/done")
+def inbox_done(mid: int, body: DoneIn, user: dict = Depends(current_user)):
+    with db.tx() as c:
+        _mark_done(c, _inbox_row(c, mid), body.how.strip() or "Handled", user)
+    return {"ok": True}
+
+
+@router.post("/inbox/{mid}/reopen")
+def inbox_reopen(mid: int, user: dict = Depends(current_user)):
+    with db.tx() as c:
+        m = _inbox_row(c, mid)
+        c.execute("UPDATE inbox_messages SET status = 'open', handled_at = NULL, handled_by = NULL WHERE id = %s", (mid,))
+        if m["kind"] == "Call back":
+            c.execute("UPDATE callbacks SET status = 'booked' WHERE inbox_id = %s AND status = 'done'", (mid,))
+    return {"ok": True}
+
+
+@router.post("/inbox/{mid}/call")
+def inbox_call(mid: int, user: dict = Depends(current_user)):
+    """Ring the signed-in owner's phone and connect them to the person who asked for a call back."""
+    m = db.one_row("SELECT name, phone FROM inbox_messages WHERE id = %s", (mid,))
+    if not m:
+        _404("Message")
+    return {"ringing": _ring_and_connect(m["phone"] or "", m["name"]), "phone": m["phone"] or ""}
+
+
+# ---------------------------------------------------------------- knowledge
+
+class DocIn(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    kind: Literal["Policy", "FAQ", "Company", "Other"] = "Other"
+    body: str = Field(min_length=20, max_length=200_000)
+
+
+def _add_doc(title: str, kind: str, body: str, by: str) -> dict:
+    return db.one_row("""INSERT INTO knowledge_docs (title, kind, status, body, chunks, updated_by)
+                         VALUES (%s, %s, 'Needs approval', %s, %s, %s) RETURNING id, title, kind, status, chunks""",
+                      (title, kind, body, knowledge.chunk_count(body), by))
+
+
+@router.post("/knowledge/docs")
+def add_doc(body: DocIn, user: dict = Depends(current_user)):
+    return _add_doc(body.title.strip(), body.kind, body.body.strip(), user["name"])
+
+
+@router.post("/knowledge/upload")
+def upload_doc(file: UploadFile = File(...), kind: str = Form(default="Other"), user: dict = Depends(current_user)):
+    data = file.file.read(docs_import.MAX_BYTES + 1)
+    try:
+        text = docs_import.to_text(file.filename or "", data)
+    except docs_import.ImportError_ as e:
+        raise HTTPException(422, str(e))
+    kind = kind if kind in ("Policy", "FAQ", "Company", "Other") else "Other"
+    return _add_doc(docs_import.title_from(file.filename or ""), kind, text, user["name"])
+
+
+@router.post("/knowledge/docs/{doc_id}/approve")
+def approve_doc(doc_id: int, user: dict = Depends(current_user)):
+    d = db.one_row("SELECT body FROM knowledge_docs WHERE id = %s", (doc_id,))
+    if not d:
+        _404("Document")
+    db.run("UPDATE knowledge_docs SET status = 'Live', chunks = %s, updated_at = now(), updated_by = %s WHERE id = %s",
+           (knowledge.chunk_count(d["body"]), user["name"], doc_id))
+    return {"ok": True}
+
+
+@router.post("/knowledge/docs/{doc_id}/reject")
+def reject_doc(doc_id: int, user: dict = Depends(current_user)):
+    if not db.run("UPDATE knowledge_docs SET status = 'Rejected', updated_at = now(), updated_by = %s WHERE id = %s", (user["name"], doc_id)):
+        _404("Document")
+    return {"ok": True}
+
+
+class DocPatch(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    kind: Literal["Policy", "FAQ", "Company", "Other"] | None = None
+    body: str | None = Field(default=None, min_length=20, max_length=200_000)
+    status: Literal["Live", "Archived"] | None = None
+
+
+@router.patch("/knowledge/docs/{doc_id}")
+def update_doc(doc_id: int, body: DocPatch, user: dict = Depends(current_user)):
+    with db.tx() as c:
+        d = c.execute("SELECT * FROM knowledge_docs WHERE id = %s FOR UPDATE", (doc_id,)).fetchone()
+        if not d:
+            _404("Document")
+        text = body.body.strip() if body.body else d["body"]
+        c.execute("""UPDATE knowledge_docs SET title = %s, kind = %s, body = %s, chunks = %s, status = %s, updated_at = now(), updated_by = %s
+                     WHERE id = %s""", (body.title.strip() if body.title else d["title"], body.kind or d["kind"], text,
+                                        knowledge.chunk_count(text), body.status or d["status"], user["name"], doc_id))
+    return {"ok": True}
+
+
+TEAM_DOC = "Answers from the team"
+
+
+class AnswerIn(BaseModel):
+    answer: str = Field(min_length=5, max_length=2000)
+
+
+@router.post("/knowledge/gaps/{gid}/answer")
+def answer_gap(gid: int, body: AnswerIn, user: dict = Depends(current_user)):
+    """Save the team's answer to a question Fin could not answer. Fin uses it from the next question on."""
+    with db.tx() as c:
+        g = c.execute("SELECT * FROM knowledge_gaps WHERE id = %s FOR UPDATE", (gid,)).fetchone()
+        if not g:
+            _404("Question")
+        q = g["question"].strip().rstrip("?") + "?"
+        line = f"{q} {' '.join(body.answer.split())}"  # one line, so the question and its answer stay together
+        doc = c.execute("SELECT id, body FROM knowledge_docs WHERE title = %s AND status = 'Live' ORDER BY id LIMIT 1", (TEAM_DOC,)).fetchone()
+        if doc:
+            text = doc["body"].rstrip() + "\n" + line
+            c.execute("UPDATE knowledge_docs SET body = %s, chunks = %s, updated_at = now(), updated_by = %s WHERE id = %s",
+                      (text, knowledge.chunk_count(text), user["name"], doc["id"]))
+        else:
+            c.execute("""INSERT INTO knowledge_docs (title, kind, status, body, chunks, updated_by) VALUES (%s, 'FAQ', 'Live', %s, 1, %s)""",
+                      (TEAM_DOC, line, user["name"]))
+        c.execute("UPDATE knowledge_gaps SET status = 'answered', suggestion = %s WHERE id = %s", (body.answer.strip(), gid))
+    return {"ok": True}
+
+
+@router.post("/knowledge/gaps/{gid}/dismiss")
+def dismiss_gap(gid: int, user: dict = Depends(current_user)):
+    if not db.run("UPDATE knowledge_gaps SET status = 'dismissed' WHERE id = %s", (gid,)):
+        _404("Question")
+    return {"ok": True}
+
+
+class TestIn(BaseModel):
+    question: str = Field(min_length=2, max_length=500)
+
+
+@router.post("/knowledge/test")
+async def test_question(body: TestIn, user: dict = Depends(current_user)):
+    """Show which pieces of the knowledge base match a question, and what Fin would answer."""
+    import asyncio
+    hits = await asyncio.to_thread(knowledge.search, body.question, 3)
+    ans = await assistant.preview(body.question)
+    return {"hits": hits, "answer": ans["text"], "source": ans.get("src", ""), "by": ans["by"]}
+
+
+# ---------------------------------------------------------------- catalogue
+
+class ServicePatch(BaseModel):
+    price: str | None = Field(default=None, max_length=40)       # "$1,200", "1200", "$40 /min" or "Quote"
+    availability: Literal["available", "limited", "paused"] | None = None
+    days: int | None = Field(default=None, ge=1, le=365)
+
+
+def parse_price(value: str, old_label: str) -> tuple[int | None, str]:
+    v = value.strip()
+    if v.lower() in ("quote", "custom", "on quote"):
+        return None, "Quote"
+    m = re.fullmatch(r"\$?\s*([\d,]+(?:\.\d{1,2})?)\s*(?:/\s*([a-z ]+))?", v, re.I)
+    if not m:
+        raise HTTPException(422, "Enter a price like $450, $40 /min or Quote.")
+    amount = float(m.group(1).replace(",", ""))
+    unit = (m.group(2) or (old_label.split("/", 1)[1] if "/" in old_label else "")).strip()
+    label = "$" + (f"{amount:,.0f}" if amount == int(amount) else f"{amount:,.2f}") + (f" /{unit}" if unit else "")
+    return round(amount * 100), label
+
+
+def log_catalogue(c, lines: list[str], by: str) -> None:
+    cat = settings_store.get("catalogue", c) or {}
+    stamp = now().isoformat()
+    cat["log"] = ([[t, stamp, by] for t in lines] + cat.get("log", []))[:20]
+    settings_store.put("catalogue", cat, by, c)
+
+
+@router.patch("/catalogue/{code}")
+def update_service(code: str, body: ServicePatch, user: dict = Depends(current_user)):
+    changes = []
+    with db.tx() as c:
+        s = c.execute("SELECT * FROM services WHERE code = %s FOR UPDATE", (code,)).fetchone()
+        if not s:
+            _404("Service")
+        if body.price is not None:
+            cents, label = parse_price(body.price, s["price_label"])
+            if label != s["price_label"]:
+                c.execute("UPDATE services SET price_cents = %s, price_label = %s, updated_at = now() WHERE id = %s", (cents, label, s["id"]))
+                changes.append(f"{s['name']} price: {s['price_label']} to {label}")
+        if body.availability and body.availability != s["availability"]:
+            c.execute("UPDATE services SET availability = %s, updated_at = now() WHERE id = %s", (body.availability, s["id"]))
+            changes.append(f"{s['name']}: {body.availability}")
+        if body.days and body.days != s["days"]:
+            c.execute("UPDATE services SET days = %s, updated_at = now() WHERE id = %s", (body.days, s["id"]))
+            changes.append(f"{s['name']}: {body.days} days")
+        if changes:
+            log_catalogue(c, changes, user["name"])
+    return {"ok": True, "changes": changes}
+
+
+# ---------------------------------------------------------------- agent (Fin)
+
+class AgentIn(BaseModel):
+    rules: dict[str, float] = Field(default_factory=dict)       # rule code -> new value
+    voice: str = Field(default="Warm", max_length=40)
+    greeting: str = Field(min_length=10, max_length=600)
+    langs: list[str] = Field(default_factory=lambda: ["English"], max_length=5)
+    speed: int = Field(default=100, ge=50, le=150)
+    publish: bool = False
+
+
+@router.put("/agent")
+def save_agent(body: AgentIn, user: dict = Depends(current_user)):
+    if body.publish and user["role"] != "Owner":
+        raise HTTPException(403, "Only the owner can put a new version live. Save it as a draft instead.")
+    a = settings_store.get("agent")
+    rules = [dict(r) for r in a.get("rules", [])]
+    changed = []
+    for r in rules:
+        if r["code"] in body.rules and isinstance(r.get("value"), (int, float)) and not isinstance(r.get("value"), bool):
+            v = min(r["max"], max(r["min"], body.rules[r["code"]]))
+            v = round(v, 2) if isinstance(r["step"], float) and r["step"] < 1 else int(round(v))
+            if v != r["value"]:
+                changed.append(f"{r['code']} {r['value']} to {v}")
+                r["value"] = v
+    cfg = {"rules": rules, "voice": body.voice, "greeting": body.greeting.strip(), "langs": body.langs, "speed": body.speed}
+    if body.publish:
+        if a.get("greeting") != cfg["greeting"]:
+            changed.append("new greeting")
+        if a.get("voice") != cfg["voice"]:
+            changed.append(f"voice {cfg['voice']}")
+        a.update(cfg)
+        a["version"] = int(a.get("version", 1)) + 1
+        a["version_history"] = ([[a["version"], day_month(now()), user["name"], ", ".join(changed) or "Settings saved"]]
+                                + a.get("version_history", []))[:20]
+        a.pop("draft", None)
+    else:
+        a["draft"] = cfg | {"by": user["name"], "at": now().isoformat()}
+    settings_store.put("agent", a, user["name"])
+    return {"version": a["version"], "draft": not body.publish}
+
+
+class PauseIn(BaseModel):
+    minutes: int = Field(ge=0, le=24 * 60)
+
+
+@router.post("/agent/pause")
+def pause_agent(body: PauseIn, user: dict = Depends(current_user)):
+    """Pause Fin: new calls go to voicemail until the time runs out. 0 minutes resumes now."""
+    a = settings_store.get("agent")
+    a["paused_until"] = (now() + timedelta(minutes=body.minutes)).isoformat() if body.minutes else None
+    settings_store.put("agent", a, user["name"])
+    return {"paused_until": a["paused_until"]}
+
+
+# ---------------------------------------------------------------- website texts
+
+class Toggles(BaseModel):
+    live: bool
+    work: bool
+    est: bool
+    banner: bool
+
+
+class WebsiteIn(BaseModel):
+    hl: str = Field(min_length=5, max_length=140)
+    sub: str = Field(min_length=5, max_length=300)
+    phone: str = Field(min_length=6, max_length=30)
+    tg: Toggles
+    bannerText: str = Field(default="", max_length=200)
+
+
+@router.put("/website")
+def publish_website(body: WebsiteIn, user: dict = Depends(current_user)):
+    w = settings_store.get("website")
+    new = body.model_dump()
+    new = {k: (v.strip() if isinstance(v, str) else v) for k, v in new.items()}
+    changes = sum(1 for k in ("hl", "sub", "phone", "bannerText") if new[k] != w.get(k))
+    changes += sum(1 for k, v in new["tg"].items() if (w.get("tg") or {}).get(k) != v)
+    if not changes:
+        return {"changes": 0}
+    w.update(new)
+    w["history"] = ([[f"{changes} change{'s' if changes > 1 else ''} published", user["name"], now().isoformat()]] + w.get("history", []))[:10]
+    settings_store.put("website", w, user["name"])
+    return {"changes": changes}
+
+
+# ---------------------------------------------------------------- business settings and team
+
+HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+class SettingsIn(BaseModel):
+    days: list[list] = Field(min_length=7, max_length=7)           # Monday..Sunday: [open 0/1, "09:00", "18:00"]
+    alerts: list[list[int]] = Field(min_length=5, max_length=5)    # 5 kinds x [email, text, phone call]
+    roles: dict[int, Literal["Owner", "Staff"]] = Field(default_factory=dict)  # user id -> role
+    invites: list[EmailStr] = Field(default_factory=list, max_length=50)
+
+
+@router.put("/settings")
+def save_settings(body: SettingsIn, tasks: BackgroundTasks, user: dict = Depends(owner_only)):
+    days = []
+    for d in body.days:
+        if len(d) != 3 or not HHMM.match(str(d[1])) or not HHMM.match(str(d[2])):
+            raise HTTPException(422, "Opening hours need a start and end time like 09:00.")
+        on = 1 if d[0] else 0
+        if on and str(d[1]) >= str(d[2]):
+            raise HTTPException(422, "Closing time must be after opening time.")
+        days.append([on, str(d[1]), str(d[2])])
+    alerts = [[1 if x else 0 for x in (row + [0, 0, 0])[:3]] for row in body.alerts]
+    if not any(alerts[2]):
+        raise HTTPException(422, "Escalations need at least one way to reach you.")
+    s = get_settings()
+    invited = []
+    with db.tx() as c:
+        for uid, role in body.roles.items():
+            if uid == user["id"] and role != "Owner":
+                raise HTTPException(422, "You can't remove your own owner role. Make someone else owner first.")
+            c.execute("UPDATE users SET role = %s WHERE id = %s", (role, uid))
+        if not c.execute("SELECT 1 AS x FROM users WHERE role = 'Owner' LIMIT 1").fetchone():
+            raise HTTPException(422, "The team needs at least one owner.")
+        b = settings_store.get("business", c)
+        members = {r["email"].lower() for r in c.execute("SELECT email FROM users")}
+        current = {i["email"]: i for i in b.get("invites", []) if isinstance(i, dict)}
+        keep = []
+        for e in dict.fromkeys(str(x).strip().lower() for x in body.invites):
+            if e in members:
+                continue
+            if e not in current:
+                link = f"{s.dashboard_url}/login?invite={make_invite_token(e, 'Staff')}"
+                mail.invite_email(c, e, user["name"], link)
+                current[e] = {"email": e, "role": "Staff", "by": user["name"], "at": now().isoformat()}
+                invited.append(e)
+            keep.append(current[e])
+        b.update({"days": days, "alerts": alerts, "invites": keep})
+        settings_store.put("business", b, user["name"], c)
+    tasks.add_task(mail.send_pending)
+    return {"ok": True, "invited": invited}
+
+
+@router.delete("/team/{uid}")
+def remove_member(uid: int, user: dict = Depends(owner_only)):
+    if uid == user["id"]:
+        raise HTTPException(422, "You can't remove yourself.")
+    if not db.run("DELETE FROM users WHERE id = %s", (uid,)):
+        _404("Team member")
+    return {"ok": True}
+
+
+@router.post("/settings/test-call")
+def test_call(user: dict = Depends(owner_only)):
+    s = get_settings()
+    if not s.phone_alerts_enabled:
+        raise HTTPException(409, "Add your Twilio details, the studio number and your own phone number first.")
+    sid = phone.place_call(s.owner_phone, phone.say_twiml("This is a test call from DeepWork. Your phone alerts are working. Goodbye."))
+    if not sid:
+        raise HTTPException(502, "The test call could not be placed. Check the Twilio details.")
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- emails
+
+def _email_row(c, eid: int) -> dict:
+    e = c.execute("SELECT * FROM email_log WHERE id = %s FOR UPDATE", (eid,)).fetchone()
+    if not e:
+        _404("Email")
+    if e["demo"]:
+        raise HTTPException(409, "This is sample data from the design, so it is never sent.")
+    return e
+
+
+@router.post("/emails/{eid}/retry")
+def retry_email(eid: int, tasks: BackgroundTasks, user: dict = Depends(current_user)):
+    with db.tx() as c:
+        _email_row(c, eid)
+        c.execute("UPDATE email_log SET status = 'Queued', attempts = 0, next_attempt_at = now(), last_error = NULL WHERE id = %s", (eid,))
+    tasks.add_task(mail.send_pending)
+    return {"ok": True, "sending": get_settings().email_enabled}
+
+
+class FixIn(BaseModel):
+    to: EmailStr
+
+
+@router.post("/emails/{eid}/resend")
+def resend_email(eid: int, body: FixIn, tasks: BackgroundTasks, user: dict = Depends(current_user)):
+    """Fix the address and send again. A customer's order is updated to the new address too."""
+    to = str(body.to).strip()
+    with db.tx() as c:
+        e = _email_row(c, eid)
+        c.execute("""UPDATE email_log SET to_email = %s, status = 'Queued', attempts = 0, next_attempt_at = now(), last_error = NULL
+                     WHERE id = %s""", (to, eid))
+        if e["ref"] and e["kind"].startswith("Customer"):
+            c.execute("UPDATE orders SET email = %s WHERE number = %s AND lower(coalesce(email, '')) = lower(%s)", (to, e["ref"], e["to_email"]))
+    tasks.add_task(mail.send_pending)
+    return {"ok": True, "sending": get_settings().email_enabled}
+
+
+# ---------------------------------------------------------------- calls
+
+class FlagIn(BaseModel):
+    flagged: bool
+
+
+@router.post("/calls/{ref}/flag")
+def flag_call(ref: str, body: FlagIn, user: dict = Depends(current_user)):
+    if not db.run("UPDATE calls SET analysis = analysis || %s WHERE ref = %s", (db.jsonb({"flagged": body.flagged}), ref)):
+        _404("Call")
+    return {"ok": True}
+
+
+class NoteIn(BaseModel):
+    text: str = Field(min_length=1, max_length=1000)
+
+
+@router.post("/calls/{ref}/notes")
+def add_call_note(ref: str, body: NoteIn, user: dict = Depends(current_user)):
+    note = {"by": user["name"].split()[0] + ":", "t": body.text.strip(), "at": now().isoformat()}
+    if not db.run("""UPDATE calls SET analysis = jsonb_set(analysis, '{notes}', %s || coalesce(analysis->'notes', '[]'::jsonb))
+                     WHERE ref = %s""", (db.jsonb([note]), ref)):
+        _404("Call")
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- live calls
+
+@router.post("/live/{ref}/whisper")
+def whisper(ref: str, body: NoteIn, user: dict = Depends(current_user)):
+    """A private hint for Fin on a live call. The caller never hears it; Fin reads it before its next reply."""
+    w = {"t": body.text.strip(), "by": user["name"], "at": now().isoformat()}
+    if not db.run("""UPDATE calls SET analysis = jsonb_set(analysis, '{whispers}', coalesce(analysis->'whispers', '[]'::jsonb) || %s)
+                     WHERE ref = %s AND status = 'live'""", (db.jsonb([w]), ref)):
+        raise HTTPException(409, "That call has ended.")
+    return {"ok": True}
+
+
+@router.post("/live/{ref}/take")
+def take_live_call(ref: str, user: dict = Depends(current_user)):
+    """Transfer a live call from Fin to the owner's phone."""
+    c = db.one_row("SELECT provider_sid, status FROM calls WHERE ref = %s", (ref,))
+    if not c or c["status"] != "live":
+        raise HTTPException(409, "That call has ended.")
+    s = get_settings()
+    if not (s.phone_alerts_enabled and c["provider_sid"]):
+        raise HTTPException(409, "Phone transfers need the Twilio settings and your phone number.")
+    if not phone.redirect_call(c["provider_sid"], phone.transfer_twiml(f"One moment. I'm passing you to {user['name'].split()[0]} now.")):
+        raise HTTPException(502, "The call could not be transferred.")
+    db.run("UPDATE calls SET analysis = analysis || %s WHERE ref = %s", (db.jsonb({"taken_by": user["name"]}), ref))
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- notifications
+
+@router.post("/me/notifications/read")
+def mark_notifications_read(user: dict = Depends(current_user)):
+    db.run("UPDATE users SET notes_read_at = now() WHERE id = %s", (user["id"],))
+    return {"ok": True}

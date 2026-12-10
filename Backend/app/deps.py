@@ -1,0 +1,63 @@
+"""Request dependencies: the signed-in dashboard user, and simple rate limits for public forms."""
+import time
+from collections import defaultdict, deque
+from threading import Lock
+
+from fastapi import Depends, HTTPException, Request, status
+
+from . import db
+from .security import read_session
+
+
+def current_user(request: Request) -> dict:
+    auth = request.headers.get("authorization", "")
+    token = auth[7:].strip() if auth.lower().startswith("bearer ") else request.cookies.get("dw_session", "")
+    claims = read_session(token) if token else None
+    if not claims:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Please sign in again.")
+    user = db.one_row("SELECT id, email, name, role FROM users WHERE id = %s", (int(claims["sub"]),))
+    if not user:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Please sign in again.")
+    return user
+
+
+def owner_only(user: dict = Depends(current_user)) -> dict:
+    if user["role"] != "Owner":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the owner can change this.")
+    return user
+
+
+def client_ip(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for", "")
+    if fwd:
+        return fwd.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+class RateLimiter:
+    """At most `limit` requests per `window` seconds for each visitor (in memory, per process)."""
+
+    def __init__(self, limit: int, window: float):
+        self.limit, self.window = limit, window
+        self.hits: dict[str, deque] = defaultdict(deque)
+        self.lock = Lock()
+
+    def __call__(self, request: Request) -> None:
+        key = client_ip(request)
+        t = time.monotonic()
+        with self.lock:
+            q = self.hits[key]
+            while q and t - q[0] > self.window:
+                q.popleft()
+            if len(q) >= self.limit:
+                raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many requests. Please wait a minute and try again.")
+            q.append(t)
+            if len(self.hits) > 10_000:  # forget old visitors
+                for k in [k for k, v in self.hits.items() if not v or t - v[-1] > self.window][:5000]:
+                    self.hits.pop(k, None)
+
+
+forms_limit = RateLimiter(limit=8, window=60)
+chat_limit = RateLimiter(limit=20, window=60)
+lookup_limit = RateLimiter(limit=30, window=60)
+login_limit = RateLimiter(limit=10, window=60)

@@ -1,0 +1,74 @@
+'use client';
+/* eslint-disable */
+// Generated from the DeepWork design file DashEmails.dc.html.
+// The logic class below is the design's own component logic; render() is the design's template.
+import React from 'react';
+import { DCLogic, DcStyle, dcInterp, dcList, dcStyle } from '../lib/dc';
+import DashNav from './DashNav';
+import DashTop from './DashTop';
+import Logo from './Logo';
+
+export const DESIGN_PROPS = {"$preview":{"width":1440,"height":1240}};
+
+// ---- logic (from the design) ----
+class Component extends DCLogic {
+  constructor(p) {
+    super(p);
+    this.R = [
+      ['e1', 'Today 20:33', 'Owner: new quote request', 'owner@deepwork.example', 'DW-2026-0059', 'Sent', 'New quote request: DW-2026-0059', 'Maria Costa asked for a Landing Page through the website. Review the request and send a quote.', 'Open in dashboard'],
+      ['e2', 'Today 20:33', 'Customer confirmation', 'maria@costa.example', 'DW-2026-0059', 'Delivered', 'We have your request, DW-2026-0059', 'Hi Maria, thanks for your request. A person will reply within one working day with your quote.', 'Track your order'],
+      ['e3', 'Today 18:54', 'Owner: order needs review', 'owner@deepwork.example', 'DW-2026-0057', 'Sent', 'Order needs review: DW-2026-0057', 'Fin flagged this order for review: the caller asked for a rush date.', 'Open in dashboard'],
+      ['e4', 'Today 16:14', 'Owner: escalation', 'owner@deepwork.example', 'e_0016', 'Sent', 'Escalation E7: Ali Siddiqui', 'An angry caller asked for a person. Fin has a handover note ready.', 'Open escalation'],
+      ['e5', 'Today 12:09', 'Customer confirmation', 'sana@malik.example', 'DW-2026-0058', 'Delivered', 'Your order DW-2026-0058', 'Hi Sana, thanks for ordering by phone. Here is what Fin wrote down. Reply if anything looks wrong.', 'Track your order'],
+      ['e6', 'Today 10:52', 'Owner: new order', 'owner@deepwork.example', 'DW-2026-0056', 'Retrying', 'New order: DW-2026-0056', 'A new web order is waiting for your review.', 'Open in dashboard'],
+      ['e7', 'Yesterday 17:30', 'Customer confirmation', 'mariam@exmaple.com', 'DW-2026-0055', 'Bounced', 'Your order DW-2026-0055', 'Hi Mariam, thanks for your order. Here is a summary and your order number.', 'Track your order'],
+      ['e8', 'Yesterday 08:08', 'Owner: call back needed', 'owner@deepwork.example', 'e_0015', 'Sent', 'Call back needed: James Wright', 'James asked about Flutter apps. Fin booked a call back before 12:00.', 'Open in inbox']
+    ];
+    this.state = { open: 'e6', f: 'All', st: {}, busy: null, att: { e6: 3 }, fix: 'mariam@example.com', gen: 0 };
+    this.tm = [];
+  }
+  componentWillUnmount() { this.tm.forEach(clearTimeout); }
+  renderVals() {
+    const s = this.state;
+    const T = { Sent: ['#EEF3E8', '#3F4B30', '#9AB07D'], Delivered: ['#5A6B44', '#FFFFFF', '#5A6B44'], Retrying: ['#FBF3DF', '#7A5C0E', '#D9A63A'], Bounced: ['#FBEDE6', '#9E2F1F', '#C2412D'] };
+    const status = (r) => s.st[r[0]] || r[5];
+    const counts = { Sent: 0, Delivered: 0, Retrying: 0, Bounced: 0 }; this.R.forEach((r) => counts[status(r)]++);
+    const list = this.R.filter((r) => s.f === 'All' || status(r) === s.f);
+    const anim = s.gen % 2 ? 'dwUpB' : 'dwUp';
+    const total = this.R.length;
+    return {
+      stats: [['All', total, '#141413']].concat(Object.keys(counts).map((k) => [k, counts[k], T[k][2]])).map(([l, v, c]) => { const on = s.f === l; return { l: l === 'All' ? 'All emails' : l, v: String(v), on: String(on), pick: () => this.setState({ f: l, gen: s.gen + 1 }),
+        style: 'flex:1 1 120px;display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:12px 14px;border-radius:14px;cursor:pointer;text-align:left;transition:background-color .2s,border-color .2s;' + (on ? 'background:#1C1B19;color:#FAF9F5;border:1px solid #1C1B19' : 'background:#FAF9F5;color:#141413;border:1px solid #EFEDE6'),
+        dot: 'width:8px;height:8px;border-radius:50%;background:' + c + (l === 'Retrying' && v ? ';animation:dwPulse 1.6s ease-out infinite' : '') }; }),
+      bar: Object.keys(counts).filter((k) => counts[k]).map((k, i) => 'flex:' + counts[k] + ' 1 0;background:' + T[k][2] + ';transform-origin:left;animation:dwGrowX .8s cubic-bezier(.2,.8,.2,1) ' + (i * 90) + 'ms both'),
+      rows: list.map((r, k) => { const stt = status(r); const op = s.open === r[0]; const busy = s.busy === r[0]; const att = s.att[r[0]] || 1;
+        const ev = stt === 'Retrying' ? [['Queued', '10:52', '#9AB07D'], ['Mail server did not answer, attempt ' + att + ' of 5', '11:20', '#D9A63A'], ['Next automatic try', '12:20', '#D1CFC5']] : stt === 'Bounced' ? [['Queued', '17:30', '#9AB07D'], ['Rejected: address does not exist', '17:31', '#C2412D']] : stt === 'Delivered' ? [['Queued', r[1].split(' ').pop(), '#9AB07D'], ['Sent', r[1].split(' ').pop(), '#9AB07D'], ['Delivered to inbox', r[1].split(' ').pop(), '#5A6B44']] : [['Queued', r[1].split(' ').pop(), '#9AB07D'], ['Sent', r[1].split(' ').pop(), '#9AB07D']];
+        return { time: r[1], kind: r[2], to: s.st[r[0]] === 'Sent' && r[0] === 'e7' ? s.fix : r[3], ref: r[4], status: stt, open: String(op), isOpen: op, subject: r[6], body: r[7], cta: r[8],
+          toggle: () => this.setState({ open: op ? null : r[0] }),
+          row: 'width:100%;display:grid;grid-template-columns:130px 1.4fr 1.4fr 1fr 130px 40px;gap:12px;align-items:center;padding:13px 18px;border:0;background:' + (op ? '#FBF8F3' : '#FFFFFF') + ';cursor:pointer;text-align:left;color:#141413;animation:' + anim + ' .4s cubic-bezier(.2,.8,.2,1) ' + (k * 40) + 'ms both',
+          chip: 'display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:999px;font-size:12px;font-weight:500;transition:background-color .3s;background:' + T[stt][0] + ';color:' + T[stt][1],
+          dot: 'width:6px;height:6px;border-radius:50%;background:' + T[stt][1],
+          chev: 'transition:transform .3s;transform:rotate(' + (op ? 180 : 0) + 'deg)',
+          events: ev.map(([t, w, c], i) => ({ t, w, row: 'display:flex;align-items:center;gap:10px;padding:8px 0;border-left:2px solid #EFEDE6;margin-left:4px;padding-left:14px;position:relative;animation:dwOpen .3s ease ' + (i * 80) + 'ms both', dot: 'position:absolute;left:-6px;width:10px;height:10px;border-radius:50%;background:' + c })),
+          canRetry: stt === 'Retrying', busy, retryLabel: busy ? 'Trying now' : 'Try again now',
+          retry: () => { this.setState({ busy: r[0], att: Object.assign({}, s.att, { [r[0]]: att + 1 }) }); this.tm.push(setTimeout(() => this.setState({ busy: null, st: Object.assign({}, this.state.st, { [r[0]]: 'Sent' }) }), 1300)); },
+          canFix: stt === 'Bounced', fix: s.fix, setFix: (e) => this.setState({ fix: e.target.value }),
+          resend: (e) => { e.preventDefault(); if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s.fix)) this.setState({ st: Object.assign({}, s.st, { [r[0]]: 'Sent' }) }); } }; })
+    };
+  }
+}
+
+const CSS = "body{margin:0;background:#F6F4EE}\n.dw a{color:#B5532F}.dw a:hover{color:#9A4426}\n.dw button,.dw input{font:inherit}\n.dw :focus-visible{outline:3px solid #B5532F;outline-offset:2px;border-radius:6px}\n.dw input:focus{outline:none;border-color:#141413!important;box-shadow:0 0 0 4px rgba(217,119,87,.22)}\n@keyframes dwUp{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}\n@keyframes dwUpB{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}\n@keyframes dwGrowX{from{transform:scaleX(0)}to{transform:scaleX(1)}}\n@keyframes dwSpin{to{transform:rotate(360deg)}}\n@keyframes dwOpen{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}\n@keyframes dwPulse{0%{box-shadow:0 0 0 0 rgba(217,166,58,.55)}100%{box-shadow:0 0 0 8px rgba(217,166,58,0)}}\n.dw main>section{animation:dwUp .55s cubic-bezier(.2,.8,.2,1) both}\n.dw .tr{transition:background-color .15s}.dw .tr:hover{background:#FBF8F3}\n@media (prefers-reduced-motion: reduce){.dw *{animation:none!important;transition:none!important}}";
+
+export default class DashEmails extends Component {
+  render() {
+    const __dc = this.renderVals() || {};
+    return (<>
+      <DcStyle css={CSS} />
+      <div className="dw" style={{ display: "flex", flexWrap: "wrap", alignItems: "stretch", background: "#F6F4EE", color: "#141413", fontFamily: "Inter, Arial, sans-serif", minHeight: "100vh" }}><div style={{ flex: "0 0 240px", background: "#1C1B19" }}><DashNav active="emails" /></div><div style={{ flex: "999 1 560px", minWidth: "0" }}><DashTop crumb="Email log" /><main style={{ padding: "28px", maxWidth: "1240px", display: "flex", flexDirection: "column", gap: "16px" }}><section style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", gap: "12px" }}><div style={{ marginRight: "auto" }}><h1 style={{ margin: "0", fontFamily: "'Source Serif 4', Georgia, serif", fontWeight: "500", fontSize: "34px", lineHeight: "40px" }}>Email log</h1><p style={{ margin: "4px 0 0", fontSize: "14px", color: "#5E5D59" }}>Every email the system sent to customers and to you, and what happened to it.</p></div></section><section style={{ background: "#FFFFFF", border: "1px solid #E8E6DC", borderRadius: "20px", padding: "18px 20px", display: "flex", flexDirection: "column", gap: "12px" }}><div style={{ display: "flex", flexWrap: "wrap", gap: "10px" }}>{dcList(__dc.stats).map((t, $index) => (<React.Fragment key={$index}><button type="button" onClick={t?.pick} aria-pressed={t?.on} style={dcStyle(t?.style)}><span style={{ fontFamily: "'Source Serif 4', Georgia, serif", fontSize: "26px", lineHeight: "28px" }}>{dcInterp(t?.v)}</span><span style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12px" }}><span style={dcStyle(t?.dot)} />{dcInterp(t?.l)}</span></button></React.Fragment>))}</div><div style={{ display: "flex", gap: "3px", height: "10px", borderRadius: "6px", overflow: "hidden" }}>{dcList(__dc.bar).map((b, $index) => (<React.Fragment key={$index}><span style={dcStyle(b)} /></React.Fragment>))}</div></section><section style={{ background: "#FFFFFF", border: "1px solid #E8E6DC", borderRadius: "20px", overflow: "hidden" }}><div style={{ display: "grid", gridTemplateColumns: "130px 1.4fr 1.4fr 1fr 130px 40px", gap: "12px", padding: "12px 18px", fontSize: "12px", fontWeight: "600", color: "#5E5D59", background: "#FAF9F5" }}><span>Sent</span><span>Email</span><span>To</span><span>About</span><span>Status</span><span /></div>{dcList(__dc.rows).map((r, $index) => (<React.Fragment key={$index}><div style={{ borderTop: "1px solid #EFEDE6" }}><button type="button" className="tr" onClick={r?.toggle} aria-expanded={r?.open} style={dcStyle(r?.row)}><span style={{ fontSize: "13px", color: "#3D3C38" }}>{dcInterp(r?.time)}</span><span style={{ fontSize: "14px", fontWeight: "500" }}>{dcInterp(r?.kind)}</span><span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: "12px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{dcInterp(r?.to)}</span><span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: "12px", color: "#B5532F" }}>{dcInterp(r?.ref)}</span><span><span style={dcStyle(r?.chip)}><span style={dcStyle(r?.dot)} />{dcInterp(r?.status)}</span></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#5E5D59" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={dcStyle(r?.chev)}><path d="m6 9 6 6 6-6" /></svg></button>{(r?.isOpen) ? (<><div style={{ display: "flex", flexWrap: "wrap", gap: "18px", padding: "4px 18px 20px", animation: "dwOpen .35s cubic-bezier(.2,.8,.2,1) both" }}><div style={{ flex: "1 1 340px", border: "1px solid #E8E6DC", borderRadius: "16px", overflow: "hidden", background: "#FAF9F5" }}><div style={{ padding: "14px 16px", borderBottom: "1px solid #E8E6DC", display: "flex", flexDirection: "column", gap: "4px", background: "#FFFFFF" }}><span style={{ fontSize: "12px", color: "#5E5D59" }}>Subject</span><span style={{ fontSize: "14px", fontWeight: "600" }}>{dcInterp(r?.subject)}</span></div><div style={{ padding: "18px 16px", display: "flex", flexDirection: "column", gap: "12px" }}><Logo size="18" variant="wordmark" tone="light" /><p style={{ margin: "0", fontSize: "14px", lineHeight: "22px", color: "#3D3C38" }}>{dcInterp(r?.body)}</p><span style={{ alignSelf: "flex-start", display: "inline-flex", alignItems: "center", height: "34px", padding: "0 14px", borderRadius: "10px", background: "#B5532F", color: "#FFFFFF", fontSize: "13px", fontWeight: "600" }}>{dcInterp(r?.cta)}</span></div></div><div style={{ flex: "1 1 280px", display: "flex", flexDirection: "column", gap: "12px" }}><div style={{ fontSize: "13px", fontWeight: "600" }}>What happened</div><ol style={{ listStyle: "none", margin: "0", padding: "0", display: "flex", flexDirection: "column" }}>{dcList(r?.events).map((e, $index) => (<React.Fragment key={$index}><li style={dcStyle(e?.row)}><span style={dcStyle(e?.dot)} /><span style={{ flex: "1", fontSize: "13px" }}>{dcInterp(e?.t)}</span><span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: "12px", color: "#5E5D59" }}>{dcInterp(e?.w)}</span></li></React.Fragment>))}</ol>{(r?.canRetry) ? (<><button type="button" onClick={r?.retry} disabled={r?.busy} style={{ alignSelf: "flex-start", display: "inline-flex", alignItems: "center", gap: "8px", minHeight: "42px", padding: "0 16px", border: "0", borderRadius: "12px", background: "#141413", color: "#FAF9F5", fontWeight: "600", cursor: "pointer" }}>{(r?.busy) ? (<><span style={{ width: "14px", height: "14px", borderRadius: "50%", border: "2px solid rgba(255,255,255,.35)", borderTopColor: "#FFFFFF", animation: "dwSpin .7s linear infinite" }} /></>) : null}{dcInterp(r?.retryLabel)}</button></>) : null}{(r?.canFix) ? (<><form onSubmit={r?.resend} style={{ display: "flex", flexDirection: "column", gap: "6px" }}><label htmlFor="fix-addr" style={{ fontSize: "13px", fontWeight: "600" }}>Correct the address and resend</label><div style={{ display: "flex", gap: "8px" }}><input id="fix-addr" type="email" value={r?.fix} onChange={r?.setFix} style={{ flex: "1", height: "42px", padding: "0 12px", border: "1.5px solid #D1CFC5", borderRadius: "12px", background: "#FAF9F5", fontFamily: "'JetBrains Mono', monospace", fontSize: "13px" }} /><button type="submit" style={{ minHeight: "42px", padding: "0 16px", border: "0", borderRadius: "12px", background: "#B5532F", color: "#FFFFFF", fontWeight: "600", cursor: "pointer" }}>Resend</button></div></form></>) : null}</div></div></>) : null}</div></React.Fragment>))}</section></main></div></div>
+    </>);
+  }
+}
+DashEmails.displayName = "DashEmails";
+DashEmails.designTitle = "Dashboard: Email log";
+DashEmails.fontLinks = ["https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Source+Serif+4:opsz,wght@8..60,400;8..60,500;8..60,600&family=JetBrains+Mono:wght@500&display=swap"];

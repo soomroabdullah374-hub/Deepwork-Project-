@@ -1,0 +1,244 @@
+-- DeepWork database schema (PostgreSQL / Neon).
+-- Times are stored in UTC (timestamptz); the apps show them in Pakistan time (Asia/Karachi).
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  name        text PRIMARY KEY,
+  applied_at  timestamptz NOT NULL DEFAULT now()
+);
+
+-- Team members who can sign in to the dashboard.
+CREATE TABLE IF NOT EXISTS users (
+  id               bigserial PRIMARY KEY,
+  email            text NOT NULL UNIQUE,
+  name             text NOT NULL,
+  role             text NOT NULL DEFAULT 'Staff' CHECK (role IN ('Owner', 'Staff')),
+  password_hash    text NOT NULL,
+  failed_logins    integer NOT NULL DEFAULT 0,
+  locked_until     timestamptz,
+  last_login_at    timestamptz,
+  notes_read_at    timestamptz,                          -- notifications seen up to here
+  created_at       timestamptz NOT NULL DEFAULT now()
+);
+
+-- The catalogue: every service Fin and the website can sell.
+CREATE TABLE IF NOT EXISTS services (
+  id               bigserial PRIMARY KEY,
+  code             text NOT NULL UNIQUE,                 -- e.g. WEB-001
+  name             text NOT NULL,
+  area             text NOT NULL,                        -- Development, AI, Data, Video, Animation, Design, More
+  price_cents      integer,                              -- NULL means "quote"
+  price_label      text NOT NULL,                        -- what people see, e.g. "$450" or "Quote"
+  days             integer,                              -- typical delivery in days
+  availability     text NOT NULL DEFAULT 'available' CHECK (availability IN ('available', 'limited', 'paused')),
+  sort             integer NOT NULL DEFAULT 0,
+  updated_at       timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE SEQUENCE IF NOT EXISTS order_number_seq START 61;
+CREATE SEQUENCE IF NOT EXISTS call_ref_seq START 108;        -- c_0108, ...
+CREATE SEQUENCE IF NOT EXISTS escalation_ref_seq START 17;  -- e_0017, ...
+
+CREATE TABLE IF NOT EXISTS orders (
+  id               bigserial PRIMARY KEY,
+  number           text NOT NULL UNIQUE,                 -- DW-2026-0042
+  customer_name    text NOT NULL,
+  email            text,
+  phone            text,
+  business         text,
+  source           text NOT NULL CHECK (source IN ('Phone', 'Website', 'Email')),
+  status           text NOT NULL DEFAULT 'New'
+                   CHECK (status IN ('New', 'Needs review', 'Confirmed', 'In progress', 'In review', 'Delivered', 'Cancelled')),
+  review_reason    text NOT NULL DEFAULT '',
+  paid_state       smallint NOT NULL DEFAULT 0 CHECK (paid_state BETWEEN 0 AND 2),  -- 0 none, 1 deposit, 2 in full
+  payment_method   text NOT NULL DEFAULT 'Bank transfer',
+  coordinator      text NOT NULL DEFAULT 'Amina Khan',
+  due_date         date,
+  headline         text,                                 -- custom tracking headline (optional)
+  call_ref         text,
+  brief            jsonb NOT NULL DEFAULT '{}'::jsonb,   -- answers from the "start a project" form
+  demo             boolean NOT NULL DEFAULT false,       -- sample data from the design; see scripts/clear_demo.py
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  updated_at       timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS orders_created_idx ON orders (created_at DESC);
+CREATE INDEX IF NOT EXISTS orders_status_idx ON orders (status);
+
+CREATE TABLE IF NOT EXISTS order_items (
+  id               bigserial PRIMARY KEY,
+  order_id         bigint NOT NULL REFERENCES orders (id) ON DELETE CASCADE,
+  position         integer NOT NULL DEFAULT 0,
+  name             text NOT NULL,
+  price_cents      integer                               -- NULL means "quote"
+);
+CREATE INDEX IF NOT EXISTS order_items_order_idx ON order_items (order_id);
+
+-- Everything that happened to an order: created, moved between stages, notes, emails.
+CREATE TABLE IF NOT EXISTS order_events (
+  id               bigserial PRIMARY KEY,
+  order_id         bigint NOT NULL REFERENCES orders (id) ON DELETE CASCADE,
+  kind             text NOT NULL,                        -- created, status, note, email
+  from_status      text,
+  to_status        text,
+  text             text NOT NULL,
+  actor            text NOT NULL DEFAULT 'Fin',
+  created_at       timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS order_events_order_idx ON order_events (order_id, created_at);
+
+-- Phone calls answered by Fin.
+CREATE TABLE IF NOT EXISTS calls (
+  id               bigserial PRIMARY KEY,
+  ref              text NOT NULL UNIQUE,                 -- c_0102 (or the phone provider's call id)
+  provider_sid     text UNIQUE,
+  started_at       timestamptz NOT NULL DEFAULT now(),
+  ended_at         timestamptz,
+  status           text NOT NULL DEFAULT 'ended' CHECK (status IN ('live', 'ended')),
+  caller_phone     text NOT NULL DEFAULT 'Unknown',
+  caller_name      text,                                 -- known customer name, if any
+  duration_sec     integer NOT NULL DEFAULT 0,
+  outcome          text NOT NULL DEFAULT 'Question answered',
+  order_number     text,
+  escalation_ref   text,
+  title            text NOT NULL DEFAULT '',
+  topics           text[] NOT NULL DEFAULT '{}',
+  sentiment        integer[] NOT NULL DEFAULT '{}',
+  summary          text NOT NULL DEFAULT '',
+  transcript       jsonb NOT NULL DEFAULT '[]'::jsonb,   -- [["00:02","a","text"], ["00:15","t","tool(...)","result"], ...]
+  facts            jsonb NOT NULL DEFAULT '[]'::jsonb,   -- [["Name","Sana Malik","00:31"], ...]
+  agent_version    text NOT NULL DEFAULT 'Fin, version 7',
+  analysis         jsonb NOT NULL DEFAULT '{}'::jsonb,   -- review data: pins, checks, reply times, notes, whispers
+  demo             boolean NOT NULL DEFAULT false
+);
+CREATE INDEX IF NOT EXISTS calls_started_idx ON calls (started_at DESC);
+
+-- Calls or chats that Fin handed to a person.
+CREATE TABLE IF NOT EXISTS escalations (
+  id               bigserial PRIMARY KEY,
+  ref              text NOT NULL UNIQUE,                 -- e_0016
+  rule             text NOT NULL,                        -- E7
+  answered         boolean NOT NULL DEFAULT false,       -- someone answered the transfer
+  callback_promised boolean NOT NULL DEFAULT false,
+  order_number     text,
+  reason           text NOT NULL,
+  customer_name    text NOT NULL,
+  phone            text NOT NULL DEFAULT '',
+  status           text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'taken', 'resolved')),
+  call_ref         text,
+  data             jsonb NOT NULL DEFAULT '{}'::jsonb,   -- short, summary, quote, timeline and suggestion shown in the dashboard
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  resolved_at      timestamptz,
+  resolved_by      text,
+  resolution       text,
+  demo             boolean NOT NULL DEFAULT false
+);
+
+-- Messages for the team: website forms, call-back requests, emails.
+CREATE TABLE IF NOT EXISTS inbox_messages (
+  id               bigserial PRIMARY KEY,
+  kind             text NOT NULL,                        -- Call back, Web form, Email, Brief
+  name             text NOT NULL,
+  email            text,
+  phone            text,
+  contact          text NOT NULL DEFAULT '',             -- how to reach them, as shown
+  body             text NOT NULL,
+  facts            jsonb NOT NULL DEFAULT '[]'::jsonb,   -- [["About","Business Dashboard"], ...]
+  replies          jsonb NOT NULL DEFAULT '[]'::jsonb,   -- suggested replies
+  data             jsonb NOT NULL DEFAULT '{}'::jsonb,
+  status           text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done', 'archived')),
+  order_number     text,
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  handled_at       timestamptz,
+  handled_by       text,
+  demo             boolean NOT NULL DEFAULT false
+);
+CREATE INDEX IF NOT EXISTS inbox_created_idx ON inbox_messages (created_at DESC);
+
+-- Booked call-back slots (one booking per slot).
+CREATE TABLE IF NOT EXISTS callbacks (
+  id               bigserial PRIMARY KEY,
+  name             text NOT NULL,
+  phone            text NOT NULL,
+  topic            text NOT NULL DEFAULT '',
+  slot_at          timestamptz NOT NULL,
+  source           text NOT NULL DEFAULT 'website',      -- website, assistant, contact, phone
+  status           text NOT NULL DEFAULT 'booked' CHECK (status IN ('booked', 'done', 'cancelled')),
+  inbox_id         bigint REFERENCES inbox_messages (id) ON DELETE SET NULL,
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  demo             boolean NOT NULL DEFAULT false
+);
+CREATE UNIQUE INDEX IF NOT EXISTS callbacks_slot_booked_uq ON callbacks (slot_at) WHERE status = 'booked';
+
+-- What Fin knows: documents and the questions it could not answer.
+CREATE TABLE IF NOT EXISTS knowledge_docs (
+  id               bigserial PRIMARY KEY,
+  title            text NOT NULL,
+  kind             text NOT NULL DEFAULT 'Other',        -- Policy, FAQ, Company, Other
+  status           text NOT NULL DEFAULT 'Live'
+                   CHECK (status IN ('Live', 'Needs approval', 'Indexing', 'Archived', 'Rejected')),
+  body             text NOT NULL DEFAULT '',
+  chunks           integer NOT NULL DEFAULT 0,
+  updated_at       timestamptz NOT NULL DEFAULT now(),
+  updated_by       text NOT NULL DEFAULT 'Amina Khan'
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_gaps (
+  id               bigserial PRIMARY KEY,
+  question         text NOT NULL,
+  asked            integer NOT NULL DEFAULT 1,
+  note             text NOT NULL DEFAULT '',
+  suggestion       text NOT NULL DEFAULT '',
+  status           text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'answered', 'dismissed')),
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  demo             boolean NOT NULL DEFAULT false
+);
+
+-- Every email the system sent or tried to send.
+CREATE TABLE IF NOT EXISTS email_log (
+  id               bigserial PRIMARY KEY,
+  kind             text NOT NULL,                        -- Customer confirmation, Owner: new quote request, ...
+  to_email         text NOT NULL,
+  ref              text,                                 -- order number or escalation ref
+  status           text NOT NULL DEFAULT 'Queued' CHECK (status IN ('Queued', 'Sent', 'Delivered', 'Retrying', 'Bounced')),
+  subject          text NOT NULL,
+  body             text NOT NULL,
+  cta              text NOT NULL DEFAULT '',
+  html             text,                                 -- the rendered email, so a retry sends the same thing
+  provider_id      text,
+  attempts         integer NOT NULL DEFAULT 0,
+  last_error       text,
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  sent_at          timestamptz,
+  next_attempt_at  timestamptz,
+  demo             boolean NOT NULL DEFAULT false
+);
+CREATE INDEX IF NOT EXISTS email_log_created_idx ON email_log (created_at DESC);
+
+-- Settings edited in the dashboard: agent, website, business.
+CREATE TABLE IF NOT EXISTS app_settings (
+  key              text PRIMARY KEY,
+  value            jsonb NOT NULL,
+  updated_at       timestamptz NOT NULL DEFAULT now(),
+  updated_by       text
+);
+
+-- Website chat with Fin.
+CREATE TABLE IF NOT EXISTS chat_sessions (
+  id               uuid PRIMARY KEY,
+  page             text NOT NULL DEFAULT '',
+  created_at       timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id               bigserial PRIMARY KEY,
+  session_id       uuid NOT NULL REFERENCES chat_sessions (id) ON DELETE CASCADE,
+  role             text NOT NULL CHECK (role IN ('user', 'assistant')),
+  content          text NOT NULL,
+  source           text NOT NULL DEFAULT 'model',        -- model, rules
+  rating           smallint,                             -- 1 helpful, -1 not helpful
+  created_at       timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS chat_messages_session_idx ON chat_messages (session_id, id);
+
+-- Columns added after the first release (safe to run again).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS notes_read_at timestamptz;
+ALTER TABLE calls ADD COLUMN IF NOT EXISTS analysis jsonb NOT NULL DEFAULT '{}'::jsonb;

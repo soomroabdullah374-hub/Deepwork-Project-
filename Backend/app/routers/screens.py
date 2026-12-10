@@ -1,0 +1,675 @@
+"""Read-only data for each dashboard screen, in the shapes the screens were designed around."""
+import re
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+
+from .. import db
+from ..deps import current_user
+from ..services import knowledge, settings_store
+from ..services.orders import money
+from ..timefmt import (MONTHS, ago_label, day_month, day_offset, days_ago_list, hhmm, hours_since, local, local_midnight,
+                       mmss, now, today_local, when_label)
+
+router = APIRouter(prefix="/api/screens", tags=["dashboard"])
+
+OUTCOMES = ["Question answered", "Order taken", "Hung up early", "Call back booked", "Handed to a person"]
+AREA_LABEL = {"Development": "Websites", "AI": "AI and voice agents", "Data": "Data and dashboards", "Video": "Video and audio",
+              "Animation": "Animation", "Design": "Design", "More": "Retainers and more"}
+AREA_COLOR = {"Development": "#B5532F", "AI": "#5E4A7A", "Data": "#38668F", "Video": "#5A6B44", "Animation": "#C99A2E",
+              "Design": "#38668F", "More": "#C99A2E"}
+
+
+def initials(name: str) -> str:
+    return "".join(w[0] for w in (name or "?").split()[:2]).upper() or "?"
+
+
+def dollars(cents: int | None) -> int:
+    return int(round((cents or 0) / 100))
+
+
+def pct_delta(cur: float, prev: float) -> str:
+    if prev == 0:
+        return "new" if cur else "steady"
+    d = round((cur - prev) / prev * 100)
+    return "steady" if d == 0 else ("+" if d > 0 else "−") + f"{abs(d)}%"
+
+
+# ---------------------------------------------------------------- shared: navigation badges
+
+def nav_data(user: dict) -> dict:
+    with db.tx() as c:
+        r = c.execute("""SELECT
+            (SELECT count(*) FROM calls WHERE status = 'live') AS live,
+            (SELECT count(*) FROM escalations WHERE status IN ('open', 'taken')) AS escalations,
+            (SELECT count(*) FROM orders WHERE status IN ('New', 'Needs review')) AS orders,
+            (SELECT count(*) FROM inbox_messages WHERE status = 'open') AS inbox""").fetchone()
+    return {"user": {"name": user["name"], "role": user["role"], "email": user["email"], "ini": initials(user["name"])}, "counts": r}
+
+
+@router.get("/nav")
+def nav(user: dict = Depends(current_user)):
+    return nav_data(user)
+
+
+# ---------------------------------------------------------------- orders
+
+def _catalogue_index(c) -> dict:
+    out = {}
+    for s in c.execute("SELECT name, area, days FROM services").fetchall():
+        out[s["name"].lower()] = s
+        out[re.sub(r"\s*\(.*\)$", "", s["name"]).lower()] = s
+    return out
+
+
+def order_tuples(c, where: str = "status <> 'Cancelled'", params: tuple = (), limit: int = 300) -> list:
+    rows = c.execute(f"SELECT * FROM orders WHERE {where} ORDER BY created_at DESC LIMIT %s", (*params, limit)).fetchall()
+    ids = [r["id"] for r in rows]
+    items = defaultdict(list)
+    events = defaultdict(list)
+    if ids:
+        for it in c.execute("SELECT order_id, name, price_cents FROM order_items WHERE order_id = ANY(%s) ORDER BY order_id, position", (ids,)):
+            items[it["order_id"]].append([it["name"], dollars(it["price_cents"]) if it["price_cents"] is not None else None])
+        for ev in c.execute("SELECT order_id, kind, from_status, to_status, text, actor, created_at FROM order_events WHERE order_id = ANY(%s) ORDER BY created_at DESC", (ids,)):
+            events[ev["order_id"]].append(ev)
+    nums = [r["number"] for r in rows]
+    mails = defaultdict(list)
+    if nums:
+        for m in c.execute("SELECT ref, kind, status, created_at FROM email_log WHERE ref = ANY(%s) ORDER BY created_at DESC", (nums,)):
+            mails[m["ref"]].append(m)
+    out = []
+    for r in rows:
+        log = []
+        for ev in events[r["id"]]:
+            if ev["kind"] == "created":
+                who = "Fin, on a phone call" if r["source"] == "Phone" else ("Website form" if r["source"] == "Website" else ev["actor"])
+                log.append([ev["created_at"], {"text": "Order created", "who": who}])
+            elif ev["kind"] == "status" and ev["from_status"]:
+                log.append([ev["created_at"], {"text": f"Moved from {ev['from_status']} to {ev['to_status']}", "who": ev["actor"]}])
+            else:
+                log.append([ev["created_at"], {"text": ev["text"], "who": ev["actor"]}])
+        for m in mails[r["number"]]:
+            if m["kind"].startswith("Customer"):
+                text = "Confirmation emailed to the customer" if m["status"] in ("Sent", "Delivered") else f"Confirmation email {m['status'].lower()}"
+            else:
+                text = "Owner alert sent to the team" if m["status"] in ("Sent", "Delivered") else f"Owner alert {m['status'].lower()}"
+            log.append([m["created_at"], {"text": text, "who": "Automatic"}])
+        log.sort(key=lambda x: x[0], reverse=True)
+        log_out = [dict(x[1], t=(hhmm(x[0]) if day_offset(x[0]) == 0 else day_month(x[0]))) for x in log]
+        when = when_label(r["created_at"], with_time=day_offset(r["created_at"]) == 0)
+        out.append([r["number"], r["customer_name"], items[r["id"]], r["status"], r["source"], when, r["review_reason"],
+                    hours_since(r["created_at"]), r["paid_state"], log_out,
+                    {"email": r["email"] or "", "phone": r["phone"] or "", "call": r["call_ref"] or "", "due": day_month(r["due_date"]) if r["due_date"] else "",
+                     "brief": r["brief"] or {}}])
+    return out
+
+
+def pipeline(c) -> tuple[dict, dict]:
+    keys = ["New", "Needs review", "Confirmed", "In progress", "In review", "Delivered"]
+    counts = {k: 0 for k in keys}
+    vals = {k: 0 for k in keys}
+    for r in c.execute("""SELECT o.status, count(DISTINCT o.id) AS n, coalesce(sum(i.price_cents), 0) AS v
+                          FROM orders o LEFT JOIN order_items i ON i.order_id = o.id
+                          WHERE o.status <> 'Cancelled' AND (o.status <> 'Delivered' OR o.updated_at > now() - interval '30 days')
+                          GROUP BY o.status"""):
+        counts[r["status"]] = r["n"]
+        vals[r["status"]] = int(r["v"])
+    return counts, {k: money(v) if v else "$0" for k, v in vals.items()}
+
+
+@router.get("/orders")
+def orders_screen(user: dict = Depends(current_user)):
+    with db.tx() as c:
+        B = order_tuples(c)
+        counts, vals = pipeline(c)
+    return {"B": B, "counts": counts, "vals": vals, "nav": nav_data(user)}
+
+
+# ---------------------------------------------------------------- calls
+
+def call_tuple(r: dict) -> list:
+    who = r["caller_name"] or r["caller_phone"]
+    lines = []
+    for ln in (r["transcript"] or [])[:4]:
+        if ln[1] in ("a", "u"):
+            lines.append(["Fin" if ln[1] == "a" else "Caller", ln[2]])
+        if len(lines) >= 3:
+            break
+    return [hhmm(r["started_at"]), "Today" if day_offset(r["started_at"]) == 0 else day_month(r["started_at"]), who, r["duration_sec"],
+            r["outcome"], r["order_number"] or "", r["esc_reason"] or "", r["title"] or "Call", list(r["sentiment"] or [0, 0]),
+            list(r["topics"] or []), r["summary"] or "", r["ref"], day_offset(r["started_at"]), lines]
+
+
+CALL_SQL = """SELECT c.*, e.reason AS esc_reason FROM calls c LEFT JOIN escalations e ON e.ref = c.escalation_ref"""
+
+
+def _call_stats(calls: list[dict], days: int) -> dict:
+    n = len(calls)
+    out_counts = Counter(c["outcome"] for c in calls)
+    OUT = [[o, out_counts.get(o, 0)] for o in OUTCOMES]
+    answered = sum(1 for c in calls if c["outcome"] != "Hung up early" or c["duration_sec"] >= 5)
+    durs = [c["duration_sec"] for c in calls if c["duration_sec"]]
+    avg = int(sum(durs) / len(durs)) if durs else 0
+    orders = [c for c in calls if c["order_number"]]
+    order_value = sum(c.get("order_cents") or 0 for c in orders)
+    after = sum(1 for c in calls if not (10 <= local(c["started_at"]).hour < 18))
+    today = sum(1 for c in calls if day_offset(c["started_at"]) == 0)
+    ST = [
+        ["Calls", str(n), "", "n", 1 if n else 0, f"{today} today, {n - today} earlier" if days > 1 else f"{n} today"],
+        ["Answered by Fin", f"{round(answered / n * 100) if n else 0}%", "steady", "n", answered / n if n else 0, f"{answered} of {n} picked up"],
+        ["Average length", mmss(avg), "", "n", min(1, avg / 300), f"shortest {mmss(min(durs) if durs else 0)}, longest {mmss(max(durs) if durs else 0)}"],
+        ["Became orders", f"{round(len(orders) / n * 100) if n else 0}%", "", "n", len(orders) / n if n else 0,
+         f"{len(orders)} orders worth {money(order_value)}"],
+        ["After hours", str(after), f"{round(after / n * 100) if n else 0}%", "n", after / n if n else 0, "before 10:00 or after 18:00"],
+    ]
+    grid = [[0] * 17 for _ in range(7)]
+    weeks = max(1, days / 7)
+    for c in calls:
+        t = local(c["started_at"])
+        h = t.hour - 8
+        if 0 <= h < 17:
+            grid[t.weekday()][h] += 1
+    grid = [[round(v / weeks) if v and days > 7 else v for v in row] for row in grid]
+    return {"OUT": OUT, "TOT": n, "ST": ST, "grid": grid}
+
+
+@router.get("/calls")
+def calls_screen(user: dict = Depends(current_user)):
+    since = local_midnight(today_local() - timedelta(days=13))
+    with db.tx() as c:
+        rows = c.execute(CALL_SQL + """ WHERE c.started_at >= %s AND c.status = 'ended' ORDER BY c.started_at DESC""", (since,)).fetchall()
+        totals = {r["number"]: r["v"] for r in c.execute(
+            "SELECT o.number, coalesce(sum(i.price_cents), 0) AS v FROM orders o JOIN order_items i ON i.order_id = o.id WHERE o.number = ANY(%s) GROUP BY o.number",
+            ([r["order_number"] for r in rows if r["order_number"]],))}
+    for r in rows:
+        r["order_cents"] = totals.get(r["order_number"], 0)
+    ranges = []
+    for days in (1, 7, 14):
+        ranges.append(_call_stats([r for r in rows if day_offset(r["started_at"]) < days], days))
+    return {"C": [call_tuple(r) for r in rows], "ranges": ranges, "nav": nav_data(user)}
+
+
+DEFAULT_CHECKS = [
+    ["Said it is an assistant and the call is recorded", "Required in the opening line"],
+    ["Checked the price list before quoting", "Catalogue lookups"],
+    ["Confirmed the phone number", "Asked and got a yes"],
+    ["Read the order back before placing it", "Total and payment repeated"],
+    ["Gave the order reference", "Spelled out slowly"],
+]
+
+
+@router.get("/call")
+def call_screen(ref: str | None = Query(default=None), user: dict = Depends(current_user)):
+    with db.tx() as c:
+        if ref:
+            r = c.execute(CALL_SQL + " WHERE c.ref = %s", (ref,)).fetchone()
+        else:
+            r = c.execute(CALL_SQL + " WHERE jsonb_array_length(c.transcript) > 0 ORDER BY c.started_at DESC LIMIT 1").fetchone()
+            r = r or c.execute(CALL_SQL + " ORDER BY c.started_at DESC LIMIT 1").fetchone()
+        if not r:
+            raise HTTPException(404, "No calls yet.")
+        order = None
+        if r["order_number"]:
+            o = c.execute("SELECT id, number, status FROM orders WHERE number = %s", (r["order_number"],)).fetchone()
+            if o:
+                its = c.execute("SELECT name, price_cents FROM order_items WHERE order_id = %s ORDER BY position", (o["id"],)).fetchall()
+                order = {"number": o["number"], "status": o["status"], "items": [[i["name"], money(i["price_cents"])] for i in its],
+                         "total": money(sum(i["price_cents"] or 0 for i in its))}
+        prev = c.execute("SELECT ref FROM calls WHERE started_at > %s ORDER BY started_at ASC LIMIT 1", (r["started_at"],)).fetchone()
+        nxt = c.execute("SELECT ref FROM calls WHERE started_at < %s ORDER BY started_at DESC LIMIT 1", (r["started_at"],)).fetchone()
+    a = r.get("analysis") or {}
+    dur = max(1, r["duration_sec"])
+    return {
+        "call": {"ref": r["ref"], "name": r["caller_name"] or "Unknown caller", "phone": r["caller_phone"], "when": when_label(r["started_at"]),
+                 "duration": f"{dur // 60} min {dur % 60} s", "dur": dur, "agent": r["agent_version"], "outcome": r["outcome"], "title": r["title"],
+                 "summary": r["summary"], "topics": r["topics"], "order": order, "escalation": r["escalation_ref"], "status": r["status"],
+                 "newer": prev["ref"] if prev else None, "older": nxt["ref"] if nxt else None},
+        "L": r["transcript"] or [],
+        "FACTS": r["facts"] or [],
+        "pins": a.get("pins") or [],
+        "checks": a.get("checks") or [[t, s, "00:00", True] for t, s in DEFAULT_CHECKS[:1]],
+        "ribbon": a.get("ribbon") or [],
+        "conf": a.get("conf") or [],
+        "lat": a.get("lat") or [],
+        "nav": nav_data(user),
+    }
+
+
+# ---------------------------------------------------------------- escalations
+
+def esc_tuple(r: dict) -> list:
+    d = r["data"] or {}
+    open_ = r["status"] in ("open", "taken")
+    wait = int((now() - r["created_at"]).total_seconds()) if open_ else None
+    st = {"open": "open", "taken": "taken", "resolved": "closed"}[r["status"]]
+    return [r["ref"], r["rule"], r["reason"], r["customer_name"], r["phone"], when_label(r["created_at"]), wait,
+            d.get("short", r["reason"]), d.get("summary", ""), r["answered"], r["callback_promised"], d.get("order_label", "No order"),
+            d.get("quote", ""), st, d.get("sla_sec", 1800), d.get("timeline", []), d.get("suggestion", ""), r["resolution"] or ""]
+
+
+@router.get("/escalations")
+def escalations_screen(user: dict = Depends(current_user)):
+    with db.tx() as c:
+        rows = c.execute("""SELECT * FROM escalations WHERE status IN ('open', 'taken') OR resolved_at > now() - interval '14 days'
+                            ORDER BY (status = 'resolved'), created_at DESC LIMIT 100""").fetchall()
+        reasons = c.execute("""SELECT reason, count(*) AS n FROM escalations WHERE created_at > now() - interval '30 days'
+                               GROUP BY reason ORDER BY n DESC LIMIT 5""").fetchall()
+        resolved = c.execute("SELECT count(*) AS n FROM escalations WHERE resolved_at > now() - interval '14 days'").fetchone()["n"]
+        typ = c.execute("""SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM resolved_at - created_at)) AS s
+                           FROM escalations WHERE resolved_at > now() - interval '30 days'""").fetchone()["s"]
+    colors = ["#C2412D", "#5E4A7A", "#C99A2E", "#38668F", "#8B897F"]
+    typical = "—" if typ is None else (f"{round(typ / 60)} min" if typ < 5400 else f"{round(typ / 3600)} h")
+    return {"E": [esc_tuple(r) for r in rows], "REASONS": [[r["reason"], r["n"], colors[i % 5]] for i, r in enumerate(reasons)],
+            "resolved14": resolved, "typical": typical, "nav": nav_data(user)}
+
+
+# ---------------------------------------------------------------- inbox
+
+def _inbox_due(m: dict) -> list:
+    d = m["data"] or {}
+    if m["status"] != "open":
+        return ["Done", False]
+    if m["kind"] == "Call back":
+        slot = d.get("slot")
+        if slot:
+            t = datetime.fromisoformat(slot)
+            if t > now():
+                return [f"Call by {hhmm(t)}" if day_offset(t) == 0 else f"Call {day_month(t)}, {hhmm(t)}", day_offset(t) == 0]
+            return [f"Overdue {max(1, int((now() - t).total_seconds() // 3600))} h", True]
+        age = hours_since(m["created_at"])
+        return ([f"Overdue {age - 4} h", True] if age > 4 else ["Call today", True])
+    age = hours_since(m["created_at"])
+    if age >= 48:
+        return [f"{age // 24} days old", True]
+    if age >= 24:
+        return ["Reply today", True]
+    return ["Reply today", False]
+
+
+def _inbox_ctx(c, m: dict) -> list:
+    keys = [x for x in (m["email"], m["phone"]) if x]
+    orders = []
+    if keys:
+        orders = c.execute("""SELECT o.number, o.status, o.created_at, coalesce(sum(i.price_cents), 0) AS v, min(i.name) AS first_item
+                              FROM orders o LEFT JOIN order_items i ON i.order_id = o.id
+                              WHERE o.email = ANY(%s) OR o.phone = ANY(%s) GROUP BY o.id ORDER BY o.created_at""", (keys, keys)).fetchall()
+    if not orders and m["order_number"]:
+        orders = c.execute("""SELECT o.number, o.status, o.created_at, coalesce(sum(i.price_cents), 0) AS v, min(i.name) AS first_item
+                              FROM orders o LEFT JOIN order_items i ON i.order_id = o.id WHERE o.number = %s GROUP BY o.id""", (m["order_number"],)).fetchall()
+    facts = dict((k, v) for k, v in (m["facts"] or []))
+    if orders:
+        first = orders[0]
+        total = sum(o["v"] for o in orders)
+        rows = [["Customer since", f"{MONTHS[local(first['created_at']).month - 1]} {local(first['created_at']).year}",
+                 f"{len(orders)} order{'s' if len(orders) > 1 else ''}, {money(total)}"]]
+        open_o = [o for o in orders if o["status"] not in ("Delivered", "Cancelled")]
+        if open_o:
+            rows.append(["Open order", open_o[-1]["number"], f"{open_o[-1]['first_item'] or 'Project'} · {open_o[-1]['status']}"])
+        else:
+            rows.append(["Last order", orders[-1]["number"], orders[-1]["status"]])
+    else:
+        rows = [["First contact", "New lead", facts.get("Came from") or facts.get("Booked by") or "Website"]]
+        if facts.get("About"):
+            rows.append(["Interested in", facts["About"], ""])
+    rows.append(["Best time" if m["kind"] == "Call back" else "Reply by", facts.get("Wants") or "Within one working day", m["contact"]])
+    return rows[:3]
+
+
+@router.get("/inbox")
+def inbox_screen(user: dict = Depends(current_user)):
+    with db.tx() as c:
+        rows = c.execute("""SELECT * FROM inbox_messages WHERE status = 'open' OR handled_at > now() - interval '7 days'
+                            ORDER BY created_at DESC LIMIT 200""").fetchall()
+        M, DUE, CTX = [], {}, {}
+        for m in rows:
+            mid = f"m{m['id']}"
+            d = m["data"] or {}
+            M.append({"id": mid, "kind": m["kind"], "name": m["name"], "ini": d.get("ini") or initials(m["name"]), "contact": m["contact"],
+                      "when": when_label(m["created_at"], with_time=False, plain_today=True), "body": m["body"], "facts": m["facts"] or [],
+                      "replies": m["replies"] or [], "call": m["kind"] == "Call back", "done": m["status"] != "open",
+                      "email": m["email"] or "", "phone": m["phone"] or ""})
+            DUE[mid] = _inbox_due(m)
+            CTX[mid] = _inbox_ctx(c, m)
+    return {"M": M, "DUE": DUE, "CTX": CTX, "nav": nav_data(user)}
+
+
+# ---------------------------------------------------------------- knowledge
+
+@router.get("/knowledge")
+def knowledge_screen(user: dict = Depends(current_user)):
+    with db.tx() as c:
+        docs = c.execute("SELECT * FROM knowledge_docs ORDER BY (status = 'Archived'), updated_at DESC").fetchall()
+        gaps = c.execute("SELECT * FROM knowledge_gaps WHERE status = 'open' ORDER BY asked DESC, created_at DESC LIMIT 20").fetchall()
+        answered = c.execute("SELECT count(*) AS n FROM knowledge_gaps WHERE status = 'answered'").fetchone()["n"]
+        qs = c.execute("""SELECT content FROM chat_messages WHERE role = 'user' AND created_at > now() - interval '30 days'
+                          ORDER BY id DESC LIMIT 300""").fetchall()
+    D = []
+    for d in docs:
+        label = ago_label(d["updated_at"])
+        D.append([d["title"], d["kind"], str(d["chunks"]), "Uploaded today" if d["status"] == "Needs approval" and day_offset(d["updated_at"]) == 0 else label,
+                  d["status"], d["id"]])
+    G = [[g["question"], g["asked"], g["note"], g["suggestion"], g["id"]] for g in gaps]
+    # How well recent questions match the knowledge base (best match score per question)
+    TOPICS = [("Pricing", r"price|cost|how much|\$|cheap"), ("Timelines", r"how long|time|when|fast|deliver|rush"),
+              ("Services", r"do you|build|make|offer|service"), ("Payment", r"pay|advance|bank|deposit|refund"),
+              ("Revisions", r"revision|change|fix"), ("Legal and NDAs", r"nda|contract|legal|privacy")]
+    dist = [0] * 20
+    topic_hits: dict[str, list[float]] = {t: [] for t, _ in TOPICS}
+    for q in qs:
+        hits = knowledge.search(q["content"], limit=1)
+        score = hits[0][1] if hits else 0.0
+        b = min(19, max(0, int((score * 100 - 20) // 4)))
+        dist[b] += 1
+        for t, rx in TOPICS:
+            if re.search(rx, q["content"].lower()):
+                topic_hits[t].append(score)
+    TOP = [[t, round(sum(1 for s in v if s >= 0.5) / len(v) * 100) if v else 100, len(v)] for t, v in topic_hits.items()]
+    total_q = len(qs)
+    covered = sum(dist[b] for b in range(20) if 20 + b * 4 >= 50)
+    coverage = round(covered / total_q * 100) if total_q else 100
+    return {"D": D, "GAPS": G, "TOP": TOP, "DIST": dist, "coverage": coverage, "answered": answered,
+            "questions": total_q, "nav": nav_data(user)}
+
+
+# ---------------------------------------------------------------- catalogue
+
+@router.get("/catalogue")
+def catalogue_screen(user: dict = Depends(current_user)):
+    with db.tx() as c:
+        rows = c.execute("SELECT * FROM services ORDER BY sort, id").fetchall()
+        counts = Counter()
+        for it in c.execute("""SELECT i.name FROM order_items i JOIN orders o ON o.id = i.order_id
+                               WHERE o.created_at > now() - interval '30 days' AND o.status <> 'Cancelled'"""):
+            counts[it["name"].lower()] += 1
+    C = []
+    for s in rows:
+        short = re.sub(r"\s*\(.*\)$", "", s["name"]).lower()
+        n = counts.get(s["name"].lower(), 0) + (counts.get(short, 0) if short != s["name"].lower() else 0)
+        C.append([s["code"], s["name"], s["area"], s["price_label"], s["days"] or 0, s["availability"], n, s["id"]])
+    return {"C": C, "nav": nav_data(user)}
+
+
+# ---------------------------------------------------------------- agent, website, settings
+
+@router.get("/agent")
+def agent_screen(user: dict = Depends(current_user)):
+    a = settings_store.get("agent")
+    R = [[r["code"], r["title"], r["desc"], r["value"], r["min"], r["max"], r["step"], r["unit"], r.get("n", 0)] for r in a.get("rules", [])]
+    with db.tx() as c:
+        fired = {r["rule"]: r["n"] for r in c.execute(
+            "SELECT rule, count(*) AS n FROM escalations WHERE created_at > now() - interval '7 days' GROUP BY rule")}
+        calls = c.execute("""SELECT count(*) AS n, count(*) FILTER (WHERE outcome = 'Hung up early') AS early,
+                                    count(*) FILTER (WHERE order_number IS NOT NULL) AS orders,
+                                    count(*) FILTER (WHERE duration_sec > 30) AS asked
+                             FROM calls WHERE started_at > now() - interval '7 days'""").fetchone()
+    for r in R:
+        r[8] = fired.get(r[0], 0)
+    return {"R": R, "voice": a.get("voice", "Warm"), "greeting": a.get("greeting", ""), "version": a.get("version", 1),
+            "history": a.get("version_history", []), "week": calls, "nav": nav_data(user)}
+
+
+@router.get("/website")
+def website_screen(user: dict = Depends(current_user)):
+    w = settings_store.get("website")
+    return {"LIVE": {k: w.get(k) for k in ("hl", "sub", "phone", "tg", "bannerText")}, "hist": w.get("history", []), "nav": nav_data(user)}
+
+
+@router.get("/settings")
+def settings_screen(user: dict = Depends(current_user)):
+    b = settings_store.get("business")
+    users = db.all_rows("SELECT id, name, email, role, last_login_at FROM users ORDER BY role = 'Owner' DESC, id")
+    team = [{"id": u["id"], "name": u["name"], "email": u["email"], "role": u["role"], "ini": initials(u["name"]),
+             "seen": ago_label(u["last_login_at"]) if u["last_login_at"] else "Never signed in"} for u in users]
+    base = {"days": b.get("days"), "alerts": b.get("alerts"), "roles": [t["role"] for t in team], "invites": b.get("invites", [])}
+    from ..config import get_settings
+    s = get_settings()
+    return {"BASE": base, "team": team, "email": {"from": s.email_from, "owner": s.owner_email, "enabled": s.email_enabled},
+            "phone": {"enabled": s.voice_enabled, "owner_phone": s.owner_phone}, "me": user, "nav": nav_data(user)}
+
+
+# ---------------------------------------------------------------- emails
+
+@router.get("/emails")
+def emails_screen(user: dict = Depends(current_user)):
+    rows = db.all_rows("SELECT * FROM email_log ORDER BY created_at DESC LIMIT 200")
+    R = [[f"e{r['id']}", when_label(r["created_at"]), r["kind"], r["to_email"], r["ref"] or "", r["status"], r["subject"], r["body"],
+          r["cta"], r["id"], r["attempts"], r["last_error"] or ""] for r in rows]
+    from ..config import get_settings
+    return {"R": R, "enabled": get_settings().email_enabled, "nav": nav_data(user)}
+
+
+# ---------------------------------------------------------------- overview, mobile, analytics
+
+def _daily(c, days: int) -> dict:
+    """Per-day counts for the last `days` days (oldest first), in Pakistan time."""
+    dates = days_ago_list(days)
+    start = local_midnight(dates[0])
+    calls = c.execute("SELECT started_at, outcome, duration_sec, order_number FROM calls WHERE started_at >= %s", (start,)).fetchall()
+    orders = c.execute("""SELECT o.created_at, o.source, coalesce(sum(i.price_cents), 0) AS v FROM orders o
+                          LEFT JOIN order_items i ON i.order_id = o.id WHERE o.created_at >= %s AND o.status <> 'Cancelled'
+                          GROUP BY o.id""", (start,)).fetchall()
+    escs = c.execute("SELECT created_at FROM escalations WHERE created_at >= %s", (start,)).fetchall()
+    idx = {d: i for i, d in enumerate(dates)}
+    out = {"dates": dates, "calls": [0] * days, "orders": [0] * days, "booked": [0] * days, "esc": [0] * days, "missed": [0] * days,
+           "phone": [0] * days, "web": [0] * days, "email": [0] * days}
+    for r in calls:
+        i = idx.get(local(r["started_at"]).date())
+        if i is not None:
+            out["calls"][i] += 1
+            if r["outcome"] == "Hung up early":
+                out["missed"][i] += 1
+    for r in orders:
+        i = idx.get(local(r["created_at"]).date())
+        if i is not None:
+            out["orders"][i] += 1
+            out["booked"][i] += dollars(r["v"])
+            out[{"Phone": "phone", "Website": "web", "Email": "email"}[r["source"]]][i] += 1
+    for r in escs:
+        i = idx.get(local(r["created_at"]).date())
+        if i is not None:
+            out["esc"][i] += 1
+    return out
+
+
+def _signed(n: int) -> str:
+    return ("+" if n > 0 else "−" if n < 0 else "±") + str(abs(n))
+
+
+@router.get("/overview")
+def overview_screen(user: dict = Depends(current_user)):
+    with db.tx() as c:
+        d = _daily(c, 14)
+        open_esc = c.execute("SELECT customer_name, reason, created_at, ref FROM escalations WHERE status IN ('open', 'taken') ORDER BY created_at").fetchall()
+        today0 = local_midnight(today_local())
+        calls_today = c.execute("SELECT * FROM calls WHERE started_at >= %s ORDER BY started_at", (today0,)).fetchall()
+        orders_today = c.execute("""SELECT o.*, coalesce(sum(i.price_cents), 0) AS v, count(i.id) AS n_items, bool_or(i.price_cents IS NULL) AS quote
+                                    FROM orders o LEFT JOIN order_items i ON i.order_id = o.id WHERE o.created_at >= %s GROUP BY o.id ORDER BY o.created_at""", (today0,)).fetchall()
+        esc_today = c.execute("SELECT * FROM escalations WHERE created_at >= %s ORDER BY created_at", (today0,)).fetchall()
+        live = c.execute("SELECT * FROM calls WHERE status = 'live' ORDER BY started_at").fetchall()
+        last_end = c.execute("SELECT ended_at FROM calls WHERE status = 'ended' AND ended_at IS NOT NULL ORDER BY ended_at DESC LIMIT 4").fetchall()
+        month0 = local_midnight(today_local().replace(day=1))
+        mix_rows = c.execute("""SELECT coalesce(s.area, 'More') AS area, sum(i.price_cents) AS v FROM order_items i
+                                JOIN orders o ON o.id = i.order_id
+                                LEFT JOIN services s ON lower(s.name) = lower(i.name) OR lower(regexp_replace(s.name, '\\s*\\(.*\\)$', '')) = lower(i.name)
+                                WHERE o.created_at >= %s AND o.status <> 'Cancelled' AND i.price_cents IS NOT NULL
+                                GROUP BY 1 ORDER BY 2 DESC""", (month0,)).fetchall()
+        review_n = c.execute("SELECT count(*) AS n, coalesce(max(v), 0) AS big, bool_or(q) AS quote FROM (SELECT o.id, sum(i.price_cents) AS v, bool_or(i.price_cents IS NULL) AS q FROM orders o LEFT JOIN order_items i ON i.order_id = o.id WHERE o.status IN ('New', 'Needs review') GROUP BY o.id) x").fetchone()
+        callbacks = c.execute("SELECT * FROM inbox_messages WHERE status = 'open' AND kind = 'Call back' ORDER BY created_at LIMIT 3").fetchall()
+        failing = c.execute("SELECT * FROM email_log WHERE status IN ('Retrying', 'Bounced') AND created_at > now() - interval '3 days' ORDER BY created_at DESC LIMIT 1").fetchone()
+        recent = []
+        for r in c.execute("SELECT * FROM calls WHERE status = 'ended' ORDER BY started_at DESC LIMIT 5"):
+            recent.append([r["started_at"], ["call", f"Call from {r['caller_name'] or r['caller_phone']} " + ("missed" if r["outcome"] == "Hung up early" else "answered"),
+                                             f"{mmss(r['duration_sec'])} · {(r['title'] or '').lower()}", "#E4EEF7", "#38668F"]])
+        for r in c.execute("""SELECT o.*, coalesce(sum(i.price_cents), 0) AS v, count(i.id) AS n_items FROM orders o LEFT JOIN order_items i ON i.order_id = o.id
+                              GROUP BY o.id ORDER BY o.created_at DESC LIMIT 5"""):
+            if r["status"] == "Needs review":
+                recent.append([r["created_at"], ["order", f"{money(r['v'])} order flagged for review" if not r["review_reason"].startswith("Includes") else f"Quote request from {r['customer_name']}",
+                                                 f"{r['number']} · {r['customer_name'] if not r['review_reason'].startswith('Includes') else str(r['n_items']) + ' services'}", "#FBF3DF", "#7A5C0E"]])
+            else:
+                via = "by phone" if r["source"] == "Phone" else ("on the website" if r["source"] == "Website" else "by email")
+                recent.append([r["created_at"], ["order", f"{r['customer_name']} ordered {via}", f"{money(r['v'])} · {r['number']}", "#FBEDE6", "#8A3E22"]])
+        for r in c.execute("SELECT * FROM escalations ORDER BY created_at DESC LIMIT 3"):
+            recent.append([r["created_at"], ["esc", f"{r['customer_name']} escalated: {r['reason'].lower()}", (r["data"] or {}).get("order_label", "").split(" · ")[0] or r["rule"], "#FBEDE9", "#9E2F1F"]])
+    recent.sort(key=lambda x: x[0], reverse=True)
+    base = [[k, text, meta, hhmm(t) if day_offset(t) == 0 else day_month(t), bg, fg] for t, (k, text, meta, bg, fg) in recent[:5]]
+
+    n_calls, n_orders = d["calls"][-1], d["orders"][-1]
+    missed = d["missed"][-1]
+    by = Counter(o["source"] for o in orders_today)
+    booked = d["booked"][-1]
+    avg_order = round(booked / n_orders) if n_orders else 0
+    oldest = open_esc[0]["created_at"] if open_esc else None
+    wait_txt = ("oldest for " + (f"{hours_since(oldest)} h" if hours_since(oldest) >= 1 else f"{int((now() - oldest).total_seconds() // 60)} min")) if oldest else "nobody waiting"
+    avg_booked = sum(d["booked"][:-1]) / 13 if any(d["booked"][:-1]) else 0
+    K = [
+        {"label": "Calls today", "v": n_calls, "unit": f"answered {n_calls - missed} · missed {missed}", "d": _signed(n_calls - d["calls"][-2]),
+         "tone": "g" if n_calls >= d["calls"][-2] else "n", "s": d["calls"], "foot": f"avg {round(sum(d['calls']) / 14)} a day"},
+        {"label": "Orders today", "v": n_orders, "unit": f"{by.get('Phone', 0)} by phone · {by.get('Website', 0) + by.get('Email', 0)} on the web",
+         "d": _signed(n_orders - d["orders"][-2]), "tone": "g" if n_orders > d["orders"][-2] else "n", "s": d["orders"], "foot": f"{sum(d['orders'])} in 14 days"},
+        {"label": "Booked today", "v": booked, "money": True, "unit": f"avg ${avg_order:,} an order", "d": pct_delta(booked, avg_booked),
+         "tone": "g" if booked >= avg_booked else "n", "s": d["booked"], "foot": f"best ${max(d['booked']):,}"},
+        {"label": "Waiting on you", "v": len(open_esc), "unit": wait_txt, "d": "Urgent" if open_esc else "Clear", "tone": "r" if open_esc else "g",
+         "s": d["esc"], "foot": f"usually {min(d['esc'])} or {max(1, round(sum(d['esc']) / 14))}"},
+    ]
+    hourly = [0] * 24
+    EV = []
+    for r in calls_today:
+        t = local(r["started_at"])
+        hourly[t.hour] += 1
+        missed_call = r["outcome"] == "Hung up early"
+        EV.append({"h": round(t.hour + t.minute / 60, 2), "k": "call", "t": f"{t:%H:%M}",
+                   "title": "Call missed" if missed_call else f"Call answered, {mmss(r['duration_sec'])}", "sub": r["summary"] or r["title"]})
+    for r in orders_today:
+        t = local(r["created_at"])
+        if r["status"] == "Needs review" and r["quote"]:
+            title, sub = f"{r['customer_name']} asked for a quote", f"{r['n_items']} services. Needs a custom price."
+        elif r["status"] == "Needs review":
+            title, sub = f"{r['customer_name']}, {money(r['v'])} flagged", r["review_reason"]
+        else:
+            title = f"{r['customer_name']} ordered " + ("by phone" if r["source"] == "Phone" else "online") + f", {money(r['v'])}"
+            sub = f"{r['number']}."
+        EV.append({"h": round(t.hour + t.minute / 60, 2), "k": "order", "t": f"{t:%H:%M}", "title": title, "sub": sub})
+    for r in esc_today:
+        t = local(r["created_at"])
+        EV.append({"h": round(t.hour + t.minute / 60, 2), "k": "esc", "t": f"{t:%H:%M}", "title": f"{r['customer_name']} escalated",
+                   "sub": (r["data"] or {}).get("short", r["reason"])})
+    EV.sort(key=lambda e: e["h"])
+    t = local(now())
+    nowh = round(t.hour + t.minute / 60, 3)
+    STAGES = {"greeting": 0, "questions": 1, "order": 2, "confirming": 3}
+    lines = []
+    for i, r in enumerate(live[:4]):
+        st = (r.get("analysis") or {}).get("stage", "questions")
+        lines.append({"n": i + 1, "caller": r["caller_name"] or r["caller_phone"], "topic": r["title"] or "Talking to Fin", "stage": STAGES.get(st, 1),
+                      "start": int((now() - r["started_at"]).total_seconds()), "mood": "Calm", "mc": ["#EEF3E8", "#5A6B44"]})
+    ends = [hhmm(r["ended_at"]) for r in last_end]
+    while len(lines) < 5:
+        n = len(lines) + 1
+        if n == 5:
+            lines.append({"n": 5, "idle": "Free · backup line"})
+        else:
+            e = ends.pop(0) if ends else None
+            lines.append({"n": n, "idle": f"Free since {e}" if e else "Free"})
+    b = settings_store.get("business")
+    goal = int(b.get("monthly_goal", 25000))
+    rev = sum(dollars(r["v"]) for r in mix_rows)
+    MX = [[AREA_LABEL.get(r["area"], r["area"]), dollars(r["v"]), AREA_COLOR.get(r["area"], "#5E5D59")] for r in mix_rows[:5]]
+    TD = []
+    for e in open_esc[:2]:
+        TD.append({"title": f"Call {e['customer_name']} back", "sub": f"{e['reason']}, waiting {hours_since(e['created_at'])} h" if hours_since(e["created_at"]) else e["reason"],
+                   "tag": "Urgent", "tc": ["#FBEDE9", "#9E2F1F"], "href": "DashEscalations.dc.html", "m": 0.92, "mc": "#C2412D"})
+    for cb in callbacks[: max(0, 3 - len(TD))]:
+        TD.append({"title": f"Call back {cb['name']}", "sub": cb["body"][:70], "tag": "Today", "tc": ["#FBF3DF", "#7A5C0E"], "href": "DashInbox.dc.html", "m": 0.55, "mc": "#C99A2E"})
+    if review_n["n"]:
+        TD.append({"title": f"Review {review_n['n']} order{'s' if review_n['n'] > 1 else ''}", "sub": ("Includes a " + money(review_n["big"]) + " order" + (" and a quote request" if review_n["quote"] else "")),
+                   "tag": "Before 9:00", "tc": ["#F2EFE8", "#5E5D59"], "href": "DashOrders.dc.html", "m": 0.3, "mc": "#B5B2A7"})
+    if failing:
+        TD.append({"title": "Fix a " + failing["status"].lower() + " email", "sub": f"{failing['kind']} for {failing['ref'] or failing['to_email']}, attempt {failing['attempts']}",
+                   "tag": "Low", "tc": ["#F2EFE8", "#5E5D59"], "href": "DashEmails.dc.html", "m": 0.6, "mc": "#B5B2A7"})
+    return {"K": K, "hourly": hourly, "nowH": nowh, "EV": EV, "L": lines, "goal": goal, "rev": rev, "MX": MX, "base": base, "TD": TD,
+            "dates": [day_month(x) for x in d["dates"]], "nav": nav_data(user)}
+
+
+@router.get("/mobile")
+def mobile_screen(user: dict = Depends(current_user)):
+    with db.tx() as c:
+        d = _daily(c, 2)
+        open_orders = c.execute("SELECT count(*) FILTER (WHERE status NOT IN ('Delivered', 'Cancelled')) AS open, count(*) FILTER (WHERE status = 'Needs review') AS review FROM orders").fetchone()
+        esc = c.execute("SELECT count(*) AS n, count(*) FILTER (WHERE callback_promised) AS cb FROM escalations WHERE status IN ('open', 'taken')").fetchone()
+        today0 = local_midnight(today_local())
+        recent = c.execute("""SELECT o.customer_name, o.status, o.created_at, coalesce(sum(i.price_cents), 0) AS v, bool_or(i.price_cents IS NULL) AS q
+                              FROM orders o LEFT JOIN order_items i ON i.order_id = o.id WHERE o.status IN ('New', 'Needs review')
+                              GROUP BY o.id ORDER BY o.created_at DESC LIMIT 4""").fetchall()
+        live = c.execute("SELECT * FROM calls WHERE status = 'live' ORDER BY started_at LIMIT 1").fetchone()
+        phone = c.execute("SELECT count(*) FILTER (WHERE source = 'Phone') AS n FROM orders WHERE created_at >= %s", (today0,)).fetchone()["n"]
+    missed = d["missed"][-1]
+    kpis = [
+        {"l": "Orders today", "v": str(d["orders"][-1]), "s": f"{phone} by phone", "href": "DashOrders.dc.html"},
+        {"l": "Open orders", "v": str(open_orders["open"]), "s": f"{open_orders['review']} need review", "warn": open_orders["review"] > 0, "href": "DashOrders.dc.html"},
+        {"l": "Calls today", "v": str(d["calls"][-1]), "s": f"{d['calls'][-1] - missed} answered", "good": True, "href": "DashCalls.dc.html"},
+        {"l": "Waiting on you", "v": str(esc["n"]), "s": f"{esc['cb']} callback owed" if esc["cb"] else ("nobody waiting" if not esc["n"] else "needs a person"),
+         "bad": esc["n"] > 0, "href": "DashEscalations.dc.html"},
+    ]
+    orders = [[r["customer_name"], r["status"], hhmm(r["created_at"]) if day_offset(r["created_at"]) == 0 else day_month(r["created_at"]),
+               "Quote" if r["q"] else money(r["v"])] for r in recent]
+    lv = None
+    if live:
+        lv = {"caller": live["caller_name"] or live["caller_phone"], "topic": live["title"] or "Talking to Fin", "secs": int((now() - live["started_at"]).total_seconds()), "ref": live["ref"]}
+    return {"kpis": kpis, "orders": orders, "live": lv, "nav": nav_data(user)}
+
+
+def _range(c, days: int) -> dict:
+    d = _daily(c, days * 2)
+    cur = {k: v[days:] for k, v in d.items()}
+    prev = {k: v[:days] for k, v in d.items()}
+    start = local_midnight(cur["dates"][0])
+    with_calls = c.execute("""SELECT outcome, duration_sec, order_number, started_at, coalesce((analysis->>'reply_ms')::int, 0) AS reply_ms
+                              FROM calls WHERE started_at >= %s""", (start,)).fetchall()
+    prev_calls = c.execute("SELECT outcome FROM calls WHERE started_at >= %s AND started_at < %s",
+                           (local_midnight(prev["dates"][0]), start)).fetchall()
+    total, ordT = sum(cur["calls"]), sum(cur["orders"])
+    booked = sum(cur["booked"])
+    handed = sum(1 for r in with_calls if r["outcome"] == "Handed to a person")
+    handed_prev = sum(1 for r in prev_calls if r["outcome"] == "Handed to a person")
+    hp = round(handed / total * 100) if total else 0
+    hpp = round(handed_prev / len(prev_calls) * 100) if prev_calls else 0
+    reply = [r["reply_ms"] for r in with_calls if r["reply_ms"]]
+    answered = sum(1 for r in with_calls if not (r["outcome"] == "Hung up early" and r["duration_sec"] < 5))
+    asked = sum(1 for r in with_calls if r["outcome"] in ("Order taken", "Call back booked") or (r["duration_sec"] > 45 and r["outcome"] != "Hung up early"))
+    phone_orders = c.execute("""SELECT o.source, count(DISTINCT o.id) AS n, coalesce(sum(i.price_cents), 0) AS v FROM orders o
+                                LEFT JOIN order_items i ON i.order_id = o.id WHERE o.created_at >= %s AND o.status <> 'Cancelled' GROUP BY o.source""", (start,)).fetchall()
+    src = {r["source"]: r for r in phone_orders}
+    from_calls = sum(1 for r in with_calls if r["order_number"])
+    minutes = sum(r["duration_sec"] for r in with_calls) / 60
+    cost = minutes * float(settings_store.get("business").get("cost_per_minute", 0.12))
+    after = sum(1 for r in with_calls if not (10 <= local(r["started_at"]).hour < 18))
+    qs = c.execute("SELECT content, created_at FROM chat_messages WHERE role = 'user' AND created_at >= %s", (local_midnight(prev["dates"][0]),)).fetchall()
+    top_now, top_prev = Counter(), Counter()
+    for q in qs:
+        key = q["content"].strip().rstrip("?.!").capitalize()[:60]
+        (top_now if q["created_at"] >= start else top_prev)[key] += 1
+    TQ = [[q + "?", n, n - top_prev.get(q, 0)] for q, n in top_now.most_common(6)]
+    lab = [f"{x.day} {MONTHS[x.month - 1]}" for x in cur["dates"]]
+    ph = src.get("Phone")
+    return {
+        "calls": cur["calls"], "orders": cur["orders"], "prev": prev["orders"], "booked": cur["booked"], "labels": lab,
+        "label": f"last {days} days", "total": total, "ordT": ordT, "bookedSum": booked,
+        "d": {"calls": pct_delta(total, sum(prev["calls"])), "orders": pct_delta(ordT, sum(prev["orders"])), "booked": pct_delta(booked, sum(prev["booked"])),
+              "handed": ("−" if hp < hpp else "+" if hp > hpp else "±") + f"{abs(hp - hpp)} pts"},
+        "handed": f"{hp}%", "handedS": cur["esc"], "reply": f"{sum(reply) / len(reply) / 1000:.1f} s" if reply else "—",
+        "replyS": [1] * days,
+        "F": [["Calls", total], ["Fin answered", answered], ["Asked about a service", asked], ["Became an order", from_calls]],
+        "SR": [["Phone, through Fin", ph["n"] if ph else 0, dollars(ph["v"]) if ph else 0, "#B5532F"],
+               ["Website form", src["Website"]["n"] if "Website" in src else 0, dollars(src["Website"]["v"]) if "Website" in src else 0, "#38668F"],
+               ["Email", src["Email"]["n"] if "Email" in src else 0, dollars(src["Email"]["v"]) if "Email" in src else 0, "#C99A2E"]],
+        "phoneBooked": dollars(ph["v"]) if ph else 0, "cost": round(cost, 2), "hours": f"{minutes / 60:.1f} h", "after": after,
+        "phoneAvg": f"${round(dollars(ph['v']) / ph['n']):,}" if ph and ph["n"] else "$0", "TQ": TQ,
+    }
+
+
+@router.get("/analytics")
+def analytics_screen(user: dict = Depends(current_user)):
+    with db.tx() as c:
+        R = {str(n): _range(c, n) for n in (7, 14, 30)}
+    return {"R": R, "nav": nav_data(user)}
