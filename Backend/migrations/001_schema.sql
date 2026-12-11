@@ -193,6 +193,7 @@ CREATE TABLE IF NOT EXISTS knowledge_gaps (
   created_at       timestamptz NOT NULL DEFAULT now(),
   demo             boolean NOT NULL DEFAULT false
 );
+ALTER TABLE knowledge_gaps ADD COLUMN IF NOT EXISTS answered_at timestamptz;
 
 -- Every email the system sent or tried to send.
 CREATE TABLE IF NOT EXISTS email_log (
@@ -245,3 +246,4 @@ CREATE INDEX IF NOT EXISTS chat_messages_session_idx ON chat_messages (session_i
 ALTER TABLE users ADD COLUMN IF NOT EXISTS notes_read_at timestamptz;
 ALTER TABLE calls ADD COLUMN IF NOT EXISTS analysis jsonb NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE email_log ADD COLUMN IF NOT EXISTS html text;
+ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS demo boolean NOT NULL DEFAULT false;

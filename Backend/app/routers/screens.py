@@ -807,37 +807,47 @@ def inbox_screen(user: dict = Depends(current_user)):
 @router.get("/knowledge")
 def knowledge_screen(user: dict = Depends(current_user)):
     with db.tx() as c:
-        docs = c.execute("SELECT * FROM knowledge_docs ORDER BY (status = 'Archived'), updated_at DESC").fetchall()
-        gaps = c.execute("SELECT * FROM knowledge_gaps WHERE status = 'open' ORDER BY asked DESC, created_at DESC LIMIT 20").fetchall()
+        docs = c.execute("SELECT * FROM knowledge_docs WHERE status <> 'Rejected' OR updated_at > now() - interval '1 day' "
+                         "ORDER BY (status = 'Archived'), updated_at DESC").fetchall()
+        # open questions, and the ones answered in the last day so the team sees them land
+        gaps = c.execute("""SELECT * FROM knowledge_gaps WHERE status = 'open' OR (status = 'answered' AND answered_at > now() - interval '1 day')
+                            ORDER BY (status = 'answered'), asked DESC, created_at DESC LIMIT 20""").fetchall()
         answered = c.execute("SELECT count(*) AS n FROM knowledge_gaps WHERE status = 'answered'").fetchone()["n"]
-        qs = c.execute("""SELECT content FROM chat_messages WHERE role = 'user' AND created_at > now() - interval '30 days'
+        qs = c.execute("""SELECT content, created_at FROM chat_messages WHERE role = 'user' AND created_at > now() - interval '30 days'
                           ORDER BY id DESC LIMIT 300""").fetchall()
+    thr = knowledge.threshold()
     D = []
     for d in docs:
         label = ago_label(d["updated_at"])
         D.append([d["title"], d["kind"], str(d["chunks"]), "Uploaded today" if d["status"] == "Needs approval" and day_offset(d["updated_at"]) == 0 else label,
-                  d["status"], d["id"]])
-    G = [[g["question"], g["asked"], g["note"], g["suggestion"], g["id"]] for g in gaps]
+                  d["status"], d["id"], d["updated_by"] or "the team"])
+    waiting = [d for d in docs if d["status"] == "Needs approval"]
+    pending = {"id": waiting[-1]["id"], "title": waiting[-1]["title"], "by": waiting[-1]["updated_by"] or "the team"} if waiting else None
+    G = [[g["question"], g["asked"], g["note"], g["suggestion"], g["id"], g["status"]] for g in gaps]
     # How well recent questions match the knowledge base (best match score per question)
     TOPICS = [("Pricing", r"price|cost|how much|\$|cheap"), ("Timelines", r"how long|time|when|fast|deliver|rush"),
               ("Services", r"do you|build|make|offer|service"), ("Payment", r"pay|advance|bank|deposit|refund"),
               ("Revisions", r"revision|change|fix"), ("Legal and NDAs", r"nda|contract|legal|privacy")]
     dist = [0] * 20
     topic_hits: dict[str, list[float]] = {t: [] for t, _ in TOPICS}
+    week_start = now() - timedelta(days=7)
+    week = []
     for q in qs:
+        if knowledge.ACTION.search(q["content"].lower()):
+            continue  # asking for a person or an order's status is not a question the documents answer
         hits = knowledge.search(q["content"], limit=1)
         score = hits[0][1] if hits else 0.0
         b = min(19, max(0, int((score * 100 - 20) // 4)))
         dist[b] += 1
+        if q["created_at"] >= week_start:
+            week.append(score)
         for t, rx in TOPICS:
             if re.search(rx, q["content"].lower()):
                 topic_hits[t].append(score)
-    TOP = [[t, round(sum(1 for s in v if s >= 0.5) / len(v) * 100) if v else 100, len(v)] for t, v in topic_hits.items()]
-    total_q = len(qs)
-    covered = sum(dist[b] for b in range(20) if 20 + b * 4 >= 50)
-    coverage = round(covered / total_q * 100) if total_q else 100
-    return {"D": D, "GAPS": G, "TOP": TOP, "DIST": dist, "coverage": coverage, "answered": answered,
-            "questions": total_q, "nav": nav_data(user)}
+    TOP = [[t, round(sum(1 for s in v if s >= thr) / len(v) * 100) if v else None, len(v)] for t, v in topic_hits.items()]
+    coverage = round(sum(1 for s in week if s >= thr) / len(week) * 100) if week else None
+    return {"D": D, "GAPS": G, "TOP": TOP, "DIST": dist, "coverage": coverage, "answered": answered, "pending": pending,
+            "questions": sum(dist), "threshold": thr, "nav": nav_data(user)}
 
 
 # ---------------------------------------------------------------- catalogue

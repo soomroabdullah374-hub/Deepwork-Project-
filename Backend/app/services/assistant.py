@@ -58,46 +58,106 @@ def _c(code: str) -> dict:
     return {k: v for k, v in CARDS[code].items() if k != "desc"}
 
 
+HANDOVER = "I don't have that in front of me. I can pass you to a team member, or record it as a custom request."
+KB_SOURCES = {"Services FAQ", "Payment policy", "Company profile", "Website FAQs"}
+
+
+def rules_or_kb(question: str, threshold: float | None = None) -> dict:
+    """The rule-based answer; for a question the rules do not know, the closest passage of the knowledge base
+    when it matches at least as well as the owner's threshold."""
+    answer = rules_answer(question)
+    if answer.get("unknown"):
+        hits = knowledge.search(question, 1)
+        floor = knowledge.threshold() if threshold is None else threshold
+        if hits and hits[0][1] >= floor:
+            title, _, text = hits[0]
+            # a FAQ line starts with its question: answer with the part after it
+            text = re.sub(r"^[^?.!\n]{3,160}\?\s+(?=\S)", "", text)
+            answer = {"text": text, "src": title, "chips": ["Talk to a person"], "from_kb": True}
+    return answer
+
+
+def gate(answer: dict, question: str, before: str = "") -> dict:
+    """Hand over when Fin's answer leans on the knowledge base but no passage matches the question as well as
+    the owner's threshold. The previous question counts too, for follow-ups like "and after that?"."""
+    if answer.get("src") in KB_SOURCES and not answer.get("unknown"):
+        answer["from_kb"] = True
+        if knowledge.best_match(question, f"{before} {question}" if before else "") < knowledge.threshold():
+            return {"text": HANDOVER, "chips": ["Talk to a person"], "unknown": True, "from_kb": True}
+    return answer
+
+
+NUMBERS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 8: "eight", 9: "nine", 10: "ten"}
+
+
 def rules_answer(q: str) -> dict:
+    """The design's own answers, in the design's order, with prices and delivery times from the catalogue."""
     t = q.lower()
     me = settings_store.owner_first_name()
+    services = catalogue()
+    svc = {s["code"]: s for s in services}
 
     def has(p: str) -> bool:
         return re.search(p, t) is not None
 
-    if has(r"person|human|someone|agent|manager|talk to"):
+    def price(code: str) -> str:
+        s = svc.get(code)
+        m = re.match(r"\$[\d,]+", s["price_label"]) if s else None
+        return m.group(0) if m else (s["price_label"].lower() if s else CARDS[code]["price"])
+
+    def days(code: str) -> int:
+        s = svc.get(code)
+        return (s and s["days"]) or int(re.sub(r"\D", "", CARDS[code]["days"]) or 0)
+
+    def span(code: str) -> str:
+        d = days(code)
+        if d == 7:
+            return "a week"
+        if d and d % 7 == 0 and d <= 35:
+            return f"{NUMBERS[d // 7]} weeks"
+        return f"{NUMBERS.get(d, d)} working days"
+
+    def paused(*codes: str) -> str:
+        names = [svc[c]["name"] for c in codes if c in svc and svc[c]["availability"] == "paused"]
+        return f" The {names[0]} is paused right now, so we are not taking new orders for it." if names else ""
+
+    def card(code: str) -> dict:
+        return card_for(code, services) or _c(code)
+
+    if has(r"\b(person|human|someone|manager)\b|talk to|(?<!phone )(?<!voice )\bagent\b(?! like)"):
         return {"text": f"Of course. {me} from the team can call you, or you can ring the studio now.", "person": True, "chips": ["How much is a website?", "Track my order"]}
-    if has(r"call me|call back|callback"):
+    if has(r"call me|call ?back"):
         return {"text": "Sure. I've opened the call-back booking for you. Pick a time that suits you.", "tab": 1}
-    if has(r"order|track|status|dw-"):
+    if has(r"\border|\btrack|\bstatus\b|\bdw-"):
         return {"text": "You can check any order with its number. I've opened order tracking for you.", "tab": 2}
-    if has(r"chat ?bot|ai|voice|agent like"):
-        return {"text": "A website chatbot that answers from your own documents is $1,200 and takes about two weeks.", "card": _c("AI-001"), "src": "Price list", "chips": ["What about a phone agent?", "Do I need to give you documents?", "Start this project"]}
+    if has(r"chat ?bots?|\bai\b|\bvoice\b|agent like"):
+        return {"text": f"A website chatbot that answers from your own documents is {price('AI-001')} and takes about {span('AI-001')}." + paused("AI-001"), "card": card("AI-001"), "src": "Price list", "chips": ["What about a phone agent?", "Do I need to give you documents?", "Start this project"]}
     if has(r"phone agent"):
-        return {"text": "An AI phone agent like me is $2,800 and takes about three weeks, including your phone number setup and a dashboard.", "src": "Price list", "chips": ["Talk to a person", "How long does it take?"]}
-    if has(r"video|edit|reel"):
-        return {"text": "For social media, a pack of five short reels is $200. Longer YouTube edits are $40 per finished minute.", "card": _c("VID-001"), "src": "Price list", "chips": ["What about podcasts?", "How long does it take?"]}
-    if has(r"podcast"):
-        return {"text": "A podcast episode edit is $90 and usually takes three days, including noise cleanup and an intro.", "src": "Price list", "chips": ["Start this project", "Talk to a person"]}
-    if has(r"logo|brand|design"):
-        return {"text": "The Logo and Brand Kit is $300 and takes about a week. You get three logo ideas to choose from.", "card": _c("GFX-001"), "src": "Price list", "chips": ["Social media templates?", "Start this project"]}
-    if has(r"how long|time|when|fast|deliver|rush"):
-        return {"text": "Most projects take 5 to 21 working days after the 50% advance. A landing page is about 5 days, an online store about 14. Rush delivery is about 40% faster for 25% more.", "src": "Services FAQ", "chips": ["How do I pay?", "Talk to a person"]}
-    if has(r"pay|advance|bank|deposit"):
+        return {"text": f"An AI phone agent like me is {price('AI-002')} and takes about {span('AI-002')}, including your phone number setup and a dashboard." + paused("AI-002"), "src": "Price list", "chips": ["Talk to a person", "How long does it take?"]}
+    if has(r"podcast"):  # before videos, so "a podcast edit" is about podcasts
+        return {"text": f"A podcast episode edit is {price('VID-004')} and usually takes {span('VID-004')}, including noise cleanup and an intro." + paused("VID-004"), "src": "Price list", "chips": ["Start this project", "Talk to a person"]}
+    if has(r"\bvideos?\b|\bedit|\breels?\b"):
+        return {"text": f"For social media, a pack of five short reels is {price('VID-001')}. Longer YouTube edits are {price('VID-002')} per finished minute." + paused("VID-001", "VID-002"), "card": card("VID-001"), "src": "Price list", "chips": ["What about podcasts?", "How long does it take?"]}
+    if has(r"\blogo|\bbrand|\bdesign"):
+        return {"text": f"The Logo and Brand Kit is {price('GFX-001')} and takes about {span('GFX-001')}. You get three logo ideas to choose from." + paused("GFX-001"), "card": card("GFX-001"), "src": "Price list", "chips": ["Social media templates?", "Start this project"]}
+    if has(r"how long|\btime\b|\bwhen\b|\bfast|\bdeliver|\brush\b"):
+        return {"text": f"Most projects take 5 to 21 working days after the 50% advance. A landing page is about {days('WEB-001')} days, an online store about {days('WEB-003')}. Rush delivery is about 40% faster for 25% more.", "src": "Services FAQ", "chips": ["How do I pay?", "Talk to a person"]}
+    if has(r"\bpay|\badvance\b|\bbank\b|\bdeposit"):
         return {"text": "We take bank transfer. Half is paid to start, and the rest on delivery.", "src": "Payment policy", "chips": ["Do you give refunds?", "Start this project"]}
-    if has(r"refund|money back"):
+    if has(r"\brefund|money back"):
         return {"text": f"The advance is refunded in full if work hasn't started. After that, {me} decides case by case. Want me to connect you?", "src": "Payment policy", "chips": ["Talk to a person"]}
-    if has(r"document"):
+    if has(r"\bdocuments?\b"):
         return {"text": "Yes. You send us your FAQs, price lists or policies as PDFs or Word files, and the chatbot answers only from those.", "src": "Services FAQ", "chips": ["Start this project"]}
     if has(r"start this project|start a project"):
         return {"text": f"Great. The project form takes about two minutes, and {me} replies within one working day. You can open it below.", "chips": ["Talk to a person"]}
-    if has(r"shop|store|e-?commerce|sell online"):
-        return {"text": "Yes. An online store with products, cart, checkout and order emails is $2,400 and takes about 14 working days.", "card": _c("WEB-003"), "src": "Price list", "chips": ["How do I pay?", "Start this project"]}
-    if has(r"web|site|landing"):
-        return {"text": "A Business Website is $900 for up to five pages and takes about ten working days. A one-page landing page is $450.", "card": _c("WEB-002"), "src": "Price list", "chips": ["Can I add an online shop?", "How do I pay?", "Start this project"]}
-    if has(r"price|cost|how much|cheap|\$"):
-        return {"text": "It depends on what you need. A landing page is $450, a brand kit $300 and a reel pack $200. What are you planning?", "src": "Price list", "chips": ["A website", "A logo", "An AI chatbot", "Videos"]}
-    if has(r"hi|hello|salam|hey"):
+    if has(r"\bshop|\bstores?\b|e-?commerce|sell online"):
+        return {"text": f"Yes. An online store with products, cart, checkout and order emails is {price('WEB-003')} and takes about {span('WEB-003')}." + paused("WEB-003"), "card": card("WEB-003"), "src": "Price list", "chips": ["How do I pay?", "Start this project"]}
+    # a question about hosting, domains or servers is not a question about the price of a site
+    if has(r"\bweb|\bsites?\b|landing") and not has(r"\bhost|\bdomain|\bserver"):
+        return {"text": f"A Business Website is {price('WEB-002')} for up to five pages and takes about {span('WEB-002')}. A one-page landing page is {price('WEB-001')}." + paused("WEB-002", "WEB-001"), "card": card("WEB-002"), "src": "Price list", "chips": ["Can I add an online shop?", "How do I pay?", "Start this project"]}
+    if has(r"\bprices?\b|\bcost|how much|\bcheap|\$"):
+        return {"text": f"It depends on what you need. A landing page is {price('WEB-001')}, a brand kit {price('GFX-001')} and a reel pack {price('VID-001')}. What are you planning?", "src": "Price list", "chips": ["A website", "A logo", "An AI chatbot", "Videos"]}
+    if has(r"\b(hi|hello|salam|hey)\b"):
         return {"text": "Hello! I can give you prices, delivery times and order updates, or book a call with the team.", "chips": ["How much is a website?", "Track my order", "Talk to a person"]}
     return {"text": "I'm not sure about that one. I can give prices and timings, track an order, or pass you to a person who can help.", "chips": ["Talk to a person", "See all prices"], "unknown": True}
 
@@ -257,10 +317,15 @@ async def reply(question: str, session_id: str | None, page: str = "") -> dict:
     answer = None
     source = "rules"
     if get_settings().llm_enabled:
-        answer = await _claude(_history(sid), question)
+        hist = _history(sid)
+        answer = await _claude(hist, question)
         source = "model" if answer else "rules"
+        if answer is not None:
+            before = next((m["content"] for m in reversed(hist) if m["role"] == "user"), "")
+            answer = gate(answer, question, before.split("\n")[-1])
     if answer is None:
-        answer = rules_answer(question)
+        answer = rules_or_kb(question)
+    answer.pop("from_kb", None)
     if answer.pop("unknown", False):
         knowledge.record_gap(question)
     with db.tx() as c:
@@ -281,9 +346,12 @@ async def preview(question: str) -> dict:
     question = question.strip()[:500]
     answer = await _claude([], question) if get_settings().llm_enabled else None
     if answer is None:
-        answer = rules_answer(question)
+        # any passage at all: the screen applies the threshold itself, so moving the slider shows its effect
+        answer = rules_or_kb(question, threshold=0.0)
         answer["by"] = "rules"
     else:
         answer["by"] = "model"
-    answer.pop("unknown", None)
+        answer["from_kb"] = answer.get("src") in KB_SOURCES
+    answer["kb"] = bool(answer.pop("from_kb", False))
+    answer["unknown"] = bool(answer.get("unknown"))
     return answer

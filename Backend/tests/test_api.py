@@ -135,3 +135,107 @@ def test_inbox_puts_call_backs_first_and_remembers_what_was_seen(client, auth):
     assert client.post(f"/api/inbox/{mid}/read", headers=auth).status_code == 200
     m = next(x for x in client.get("/api/screens/inbox", headers=auth).json()["M"] if x["id"] == mid)
     assert m["read"] is True
+
+
+def _staff(client):
+    from app import db
+    from app.security import hash_password
+    db.run("INSERT INTO users (email, name, role, password_hash) VALUES ('staff@test.example', 'Staff Person', 'Staff', %s) "
+           "ON CONFLICT (email) DO NOTHING", (hash_password("staff-pass-123"),))
+    tok = client.post("/api/auth/login", json={"email": "staff@test.example", "password": "staff-pass-123"}).json()["token"]
+    return {"Authorization": f"Bearer {tok}"}
+
+
+def test_knowledge_search_weighs_what_the_documents_say():
+    from app.services import knowledge
+    flutter = knowledge.search("Do you build Flutter apps?")
+    assert flutter and flutter[0][1] < 0.35  # "Flutter" is in nothing Fin knows, so the match is weak
+    assert knowledge.search("Do you do revisions?")[0][1] >= 0.9  # the FAQ says "two rounds of revisions"
+    assert knowledge.search("How much for an SEO audit?")[0][0] == "Price list"
+    assert not any("Word files" in h[2] for h in knowledge.search("Do you do WordPress?"))
+    assert knowledge.search("Do you sign NDAs?") == []
+
+
+def test_offline_answers_follow_the_catalogue(client, auth):
+    from app.services import assistant
+    staff = _staff(client)
+    assert client.patch("/api/catalogue/GFX-001", json={"price": "$320"}, headers=staff).status_code == 403
+    assert client.patch("/api/catalogue/GFX-001", json={"price": "$320"}, headers=auth).status_code == 200
+    try:
+        assert "$320" in assistant.rules_answer("How much is a logo?")["text"]
+    finally:
+        client.patch("/api/catalogue/GFX-001", json={"price": "$300"}, headers=auth)
+    assert "$1,200" not in assistant.rules_answer("Can I get it by email?")["text"]  # "ai" inside "email" is not AI
+    assert assistant.rules_answer("Do you host websites?").get("unknown")  # not the price of a website
+    assert "podcast" in assistant.rules_answer("How much is a podcast edit?")["text"]
+
+
+def test_threshold_is_the_owners_and_decides_what_fin_answers(client, auth):
+    from app.services import knowledge
+    assert client.put("/api/knowledge/threshold", json={"value": 0.5}, headers=_staff(client)).status_code == 403
+    assert client.put("/api/knowledge/threshold", json={"value": 0.7}, headers=auth).status_code == 422
+    assert client.put("/api/knowledge/threshold", json={"value": 0.5}, headers=auth).json()["threshold"] == 0.5
+    try:
+        assert knowledge.threshold() == 0.5
+        assert client.get("/api/screens/knowledge", headers=auth).json()["threshold"] == 0.5
+        t = client.post("/api/knowledge/test", json={"question": "Do you build Flutter apps?"}, headers=auth).json()
+        assert t["threshold"] == 0.5 and t["hits"][0][1] < 0.5  # the screen hands this one over
+        t = client.post("/api/knowledge/test", json={"question": "Do you do revisions?"}, headers=auth).json()
+        assert t["kb"] and t["hits"][0][1] >= 0.5 and "two rounds" in t["answer"]
+    finally:
+        client.put("/api/knowledge/threshold", json={"value": 0.35}, headers=auth)
+
+
+def test_staff_uploads_wait_for_the_owner(client, auth):
+    from app import db
+    staff = _staff(client)
+    up = client.post("/api/knowledge/upload", headers=staff,
+                     files={"file": ("refund-terms.txt", b"Refunds after delivery are decided by the owner within five working days.")})
+    assert up.status_code == 200, up.text
+    doc = up.json()
+    try:
+        assert doc["status"] == "Needs approval" and doc["kind"] == "Policy"
+        rows = client.get("/api/screens/knowledge", headers=auth).json()["D"]
+        assert any(r[5] == doc["id"] and r[4] == "Needs approval" and r[6] == "Staff Person" for r in rows)
+        assert client.post(f"/api/knowledge/docs/{doc['id']}/approve", headers=staff).status_code == 403
+        assert client.post(f"/api/knowledge/docs/{doc['id']}/approve", headers=auth).status_code == 200
+        assert db.one_row("SELECT status FROM knowledge_docs WHERE id = %s", (doc["id"],))["status"] == "Live"
+        mine = client.post("/api/knowledge/upload", headers=auth, files={"file": ("about-us.md", b"# About\nWe are a small studio in Karachi.")}).json()
+        assert mine["status"] == "Live" and mine["kind"] == "Company"
+        db.run("DELETE FROM knowledge_docs WHERE id = %s", (mine["id"],))
+        bad = client.post("/api/knowledge/upload", headers=auth, files={"file": ("setup.exe", b"MZ")})
+        assert bad.status_code == 422
+    finally:
+        db.run("DELETE FROM knowledge_docs WHERE id = %s", (doc["id"],))
+
+
+def test_answering_a_question_fin_missed(client, auth):
+    from app import db
+    from app.services import knowledge
+    gaps = client.get("/api/screens/knowledge", headers=auth).json()["GAPS"]
+    nda = next(g for g in gaps if g[0] == "Do you sign NDAs?")
+    answer = {"answer": "Yes. We sign your NDA before a discovery call, usually within one working day."}
+    assert client.post(f"/api/knowledge/gaps/{nda[4]}/answer", json=answer, headers=_staff(client)).status_code == 403
+    assert client.post(f"/api/knowledge/gaps/{nda[4]}/answer", json=answer, headers=auth).status_code == 200
+    try:
+        gaps = client.get("/api/screens/knowledge", headers=auth).json()["GAPS"]
+        assert next(g for g in gaps if g[4] == nda[4])[5] == "answered"  # stays on screen for the day, ticked
+        hit = knowledge.search("Do you sign NDAs?")[0]
+        assert hit[0] == "Answers from the team" and hit[1] >= 0.9
+        assert db.one_row("SELECT answered_at FROM knowledge_gaps WHERE id = %s", (nda[4],))["answered_at"]
+    finally:
+        db.run("UPDATE knowledge_gaps SET status = 'open', answered_at = NULL WHERE id = %s", (nda[4],))
+        db.run("DELETE FROM knowledge_docs WHERE title = 'Answers from the team'")
+
+
+def test_model_answers_without_a_matching_passage_are_handed_over(client, settings, monkeypatch):
+    from app.services import assistant
+    settings.anthropic_api_key = "test-key"
+
+    async def fake(history, question):
+        return {"text": "Yes, we build Flutter apps.", "src": "Services FAQ", "chips": []}
+    monkeypatch.setattr(assistant, "_claude", fake)
+    r = client.post("/api/public/assistant", json={"message": "Do you build Flutter apps?"}).json()
+    assert r["text"] == assistant.HANDOVER
+    r = client.post("/api/public/assistant", json={"message": "Do you do revisions?"}).json()
+    assert r["text"] == "Yes, we build Flutter apps."  # a good match: the model's answer stands

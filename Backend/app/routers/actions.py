@@ -318,30 +318,35 @@ class DocIn(BaseModel):
     body: str = Field(min_length=20, max_length=200_000)
 
 
-def _add_doc(title: str, kind: str, body: str, by: str) -> dict:
+def _add_doc(title: str, kind: str, body: str, user: dict) -> dict:
+    """The owner's documents go live at once; anyone else's wait for the owner's approval."""
+    status = "Live" if user["role"] == "Owner" else "Needs approval"
     return db.one_row("""INSERT INTO knowledge_docs (title, kind, status, body, chunks, updated_by)
-                         VALUES (%s, %s, 'Needs approval', %s, %s, %s) RETURNING id, title, kind, status, chunks""",
-                      (title, kind, body, knowledge.chunk_count(body), by))
+                         VALUES (%s, %s, %s, %s, %s, %s) RETURNING id, title, kind, status, chunks""",
+                      (title, kind, status, body, knowledge.chunk_count(body), user["name"]))
 
 
 @router.post("/knowledge/docs")
 def add_doc(body: DocIn, user: dict = Depends(current_user)):
-    return _add_doc(body.title.strip(), body.kind, body.body.strip(), user["name"])
+    return _add_doc(body.title.strip(), body.kind, body.body.strip(), user)
 
 
 @router.post("/knowledge/upload")
-def upload_doc(file: UploadFile = File(...), kind: str = Form(default="Other"), user: dict = Depends(current_user)):
+def upload_doc(file: UploadFile = File(...), kind: str = Form(default="auto"), user: dict = Depends(current_user)):
     data = file.file.read(docs_import.MAX_BYTES + 1)
     try:
         text = docs_import.to_text(file.filename or "", data)
     except docs_import.ImportError_ as e:
         raise HTTPException(422, str(e))
-    kind = kind if kind in ("Policy", "FAQ", "Company", "Other") else "Other"
-    return _add_doc(docs_import.title_from(file.filename or ""), kind, text, user["name"])
+    if kind not in ("Policy", "FAQ", "Company", "Other"):
+        name = (file.filename or "").lower()
+        kind = ("Policy" if re.search(r"polic|terms|refund|payment|contract", name) else "FAQ" if "faq" in name
+                else "Company" if re.search(r"company|about|profile|team", name) else "Other")
+    return _add_doc(docs_import.title_from(file.filename or ""), kind, text, user)
 
 
 @router.post("/knowledge/docs/{doc_id}/approve")
-def approve_doc(doc_id: int, user: dict = Depends(current_user)):
+def approve_doc(doc_id: int, user: dict = Depends(owner_only)):
     d = db.one_row("SELECT body FROM knowledge_docs WHERE id = %s", (doc_id,))
     if not d:
         _404("Document")
@@ -351,7 +356,7 @@ def approve_doc(doc_id: int, user: dict = Depends(current_user)):
 
 
 @router.post("/knowledge/docs/{doc_id}/reject")
-def reject_doc(doc_id: int, user: dict = Depends(current_user)):
+def reject_doc(doc_id: int, user: dict = Depends(owner_only)):
     if not db.run("UPDATE knowledge_docs SET status = 'Rejected', updated_at = now(), updated_by = %s WHERE id = %s", (user["name"], doc_id)):
         _404("Document")
     return {"ok": True}
@@ -365,7 +370,7 @@ class DocPatch(BaseModel):
 
 
 @router.patch("/knowledge/docs/{doc_id}")
-def update_doc(doc_id: int, body: DocPatch, user: dict = Depends(current_user)):
+def update_doc(doc_id: int, body: DocPatch, user: dict = Depends(owner_only)):
     with db.tx() as c:
         d = c.execute("SELECT * FROM knowledge_docs WHERE id = %s FOR UPDATE", (doc_id,)).fetchone()
         if not d:
@@ -385,7 +390,7 @@ class AnswerIn(BaseModel):
 
 
 @router.post("/knowledge/gaps/{gid}/answer")
-def answer_gap(gid: int, body: AnswerIn, user: dict = Depends(current_user)):
+def answer_gap(gid: int, body: AnswerIn, user: dict = Depends(owner_only)):
     """Save the team's answer to a question Fin could not answer. Fin uses it from the next question on."""
     with db.tx() as c:
         g = c.execute("SELECT * FROM knowledge_gaps WHERE id = %s FOR UPDATE", (gid,)).fetchone()
@@ -401,7 +406,7 @@ def answer_gap(gid: int, body: AnswerIn, user: dict = Depends(current_user)):
         else:
             c.execute("""INSERT INTO knowledge_docs (title, kind, status, body, chunks, updated_by) VALUES (%s, 'FAQ', 'Live', %s, 1, %s)""",
                       (TEAM_DOC, line, user["name"]))
-        c.execute("UPDATE knowledge_gaps SET status = 'answered', suggestion = %s WHERE id = %s", (body.answer.strip(), gid))
+        c.execute("UPDATE knowledge_gaps SET status = 'answered', suggestion = %s, answered_at = now() WHERE id = %s", (body.answer.strip(), gid))
     return {"ok": True}
 
 
@@ -422,7 +427,21 @@ async def test_question(body: TestIn, user: dict = Depends(current_user)):
     import asyncio
     hits = await asyncio.to_thread(knowledge.search, body.question, 3)
     ans = await assistant.preview(body.question)
-    return {"hits": hits, "answer": ans["text"], "source": ans.get("src", ""), "by": ans["by"]}
+    # kb: the answer leans on the knowledge base, so the hand-over threshold applies to it
+    return {"hits": hits, "answer": ans["text"], "source": ans.get("src", ""), "by": ans["by"],
+            "kb": ans["kb"], "unknown": ans["unknown"], "threshold": knowledge.threshold()}
+
+
+class ThresholdIn(BaseModel):
+    value: float = Field(ge=0.2, le=0.6)
+
+
+@router.put("/knowledge/threshold")
+def set_threshold(body: ThresholdIn, user: dict = Depends(owner_only)):
+    with db.tx() as c:
+        cur = settings_store.get("knowledge", c)
+        settings_store.put("knowledge", dict(cur, threshold=round(body.value, 2)), user["name"], c)
+    return {"ok": True, "threshold": round(body.value, 2)}
 
 
 # ---------------------------------------------------------------- catalogue
@@ -454,7 +473,7 @@ def log_catalogue(c, lines: list[str], by: str) -> None:
 
 
 @router.patch("/catalogue/{code}")
-def update_service(code: str, body: ServicePatch, user: dict = Depends(current_user)):
+def update_service(code: str, body: ServicePatch, user: dict = Depends(owner_only)):
     changes = []
     with db.tx() as c:
         s = c.execute("SELECT * FROM services WHERE code = %s FOR UPDATE", (code,)).fetchone()

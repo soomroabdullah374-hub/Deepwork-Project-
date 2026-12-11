@@ -9,7 +9,8 @@ import psycopg
 
 from app.config import get_settings
 
-TABLES = ["order_events", "order_items", "callbacks", "email_log", "inbox_messages", "knowledge_gaps", "escalations", "calls", "orders"]
+TABLES = ["order_events", "order_items", "callbacks", "email_log", "inbox_messages", "knowledge_gaps", "escalations", "calls", "orders",
+          "chat_sessions"]
 
 
 def main() -> int:

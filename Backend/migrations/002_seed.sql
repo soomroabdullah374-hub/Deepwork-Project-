@@ -44,14 +44,14 @@ Discounts
 ', 6, now() - interval '120 minutes', 'Amina Khan' WHERE NOT EXISTS (SELECT 1 FROM knowledge_docs WHERE title = 'Refund and payment policy v3');
 INSERT INTO knowledge_docs (title, kind, status, body, chunks, updated_at, updated_by) SELECT 'Services FAQ', 'FAQ', 'Live', 'What DeepWork does
 - We build websites, web apps, AI chatbots and phone agents, dashboards and data tools, and we edit video, animate and design brands.
-- We build responsive websites and web apps that work well on phones and desktops. We do not build native mobile apps (for example Flutter or Swift apps); a person can recommend a partner.
+- We build responsive websites and web apps that work well on phones and desktops.
 
 Delivery times
 - Most projects take 5 to 21 working days after the 50% advance is paid. A landing page takes about 5 days, a business website about 10 days and an e-commerce store about 21 days.
 - Rush delivery is about 40% faster for 25% more, when the team has room. Rush dates are always confirmed by a person.
 
-Changes and fixes
-- Design, video and animation projects include two rounds of changes after the first version, at no extra cost.
+Revisions and fixes
+- Design, video and animation projects include two rounds of revisions after the first version, at no extra cost.
 - If something we built breaks within thirty days of delivery, we fix it free.
 - Extra changes beyond the included rounds are quoted separately.
 
@@ -61,9 +61,6 @@ Chatbots and AI
 
 Ownership
 - Source files, code and footage belong to the customer on final payment.
-
-Hosting
-- Hosting on our managed servers is included with the Monthly Maintenance plan ($150 a month).
 ', 24, now() - interval '120 minutes', 'Amina Khan' WHERE NOT EXISTS (SELECT 1 FROM knowledge_docs WHERE title = 'Services FAQ');
 INSERT INTO knowledge_docs (title, kind, status, body, chunks, updated_at, updated_by) SELECT 'Company profile', 'Company', 'Live', 'DeepWork is a small studio in Clifton, Karachi, Pakistan. Amina Khan and Usman Raza started it in 2021 as two freelancers taking website jobs from a shared desk.
 
@@ -94,12 +91,12 @@ Can I get a price before I commit? Yes. Fin quotes from the public price list du
 What should I have ready before I call? Just a rough idea of what you need, who it is for and when you need it. Examples you like help, but are not required.
 How do I track my order? Use the order number from your confirmation email (for example DW-2026-0042) on the Track your order page, or ask Fin.
 Can someone call me back? Yes. Book a call-back on the website and pick a time on a working day.
-Do you sign NDAs? Yes. We are happy to sign your NDA before a discovery call, or we can send ours. It usually takes one working day.
+Where are you based? In Clifton, Karachi, Pakistan. Most of our work happens over calls and email, so you never need to visit.
 Who owns the work? You do. Source files, code and footage are yours on final payment.
 How do I pay? By bank transfer: half to start, the rest on delivery.
 ', 12, now() - interval '1440 minutes', 'Laiba Noor' WHERE NOT EXISTS (SELECT 1 FROM knowledge_docs WHERE title = 'Website FAQs (12)');
 INSERT INTO knowledge_docs (title, kind, status, body, chunks, updated_at, updated_by) SELECT 'Supplier terms.pdf', 'Other', 'Needs approval', 'Terms for outside suppliers: stock footage, music and font licences are bought per project and passed on at cost. Hosting providers are billed monthly. These terms are for the team only and are not shared with customers.
-', 5, now() - interval '30 minutes', 'Amina Khan' WHERE NOT EXISTS (SELECT 1 FROM knowledge_docs WHERE title = 'Supplier terms.pdf');
+', 5, now() - interval '30 minutes', 'Usman Raza' WHERE NOT EXISTS (SELECT 1 FROM knowledge_docs WHERE title = 'Supplier terms.pdf');
 INSERT INTO knowledge_docs (title, kind, status, body, chunks, updated_at, updated_by) SELECT 'Pricing sheet (old)', 'Pricing', 'Archived', 'Old price list, replaced on 10 Nov. Do not quote from this sheet.
 ', 4, now() - interval '24480 minutes', 'Amina Khan' WHERE NOT EXISTS (SELECT 1 FROM knowledge_docs WHERE title = 'Pricing sheet (old)');
 INSERT INTO app_settings (key, value, updated_by) VALUES ('agent', '{"rules": [{"code": "E1", "title": "Low speech confidence", "desc": "Speech stays unclear below this score for 2 turns", "value": 0.6, "min": 0.3, "max": 0.9, "step": 0.05, "unit": "", "n": 2}, {"code": "E2", "title": "Repeated misunderstanding", "desc": "Fin has to ask for the same detail again", "value": 3, "min": 1, "max": 6, "step": 1, "unit": " re-asks", "n": 0}, {"code": "E3", "title": "Caller asks for a person", "desc": "Any clear request goes straight to a person", "value": null, "min": 0, "max": 0, "step": 0, "unit": "", "n": 2}, {"code": "E4", "title": "Out of scope", "desc": "Refunds, discounts, complaints, NDAs, legal or safety matters, rush dates", "value": "topics", "min": 0, "max": 0, "step": 0, "unit": "", "n": 7}, {"code": "E5", "title": "Knowledge gap", "desc": "The knowledge base has no answer above the match score", "value": 2, "min": 1, "max": 6, "step": 1, "unit": " misses", "n": 2}, {"code": "E6", "title": "Service we don''t offer", "desc": "The caller keeps asking for something outside the catalogue", "value": 3, "min": 1, "max": 6, "step": 1, "unit": " asks", "n": 0}, {"code": "E7", "title": "Angry or abusive caller", "desc": "Angry or abusive turns in a row", "value": 2, "min": 1, "max": 6, "step": 1, "unit": " turns", "n": 2}, {"code": "E8", "title": "Large order", "desc": "Over this total or 20 items, checked before the read-back", "value": 5000, "min": 1000, "max": 20000, "step": 500, "unit": "", "n": 1}, {"code": "E9", "title": "Silence or poor line", "desc": "No clear speech for this long, twice", "value": 10, "min": 3, "max": 30, "step": 1, "unit": " s", "n": 0}, {"code": "E10", "title": "Technical problem", "desc": "Speech, AI or database failure not recovered in 5 seconds", "value": null, "min": 0, "max": 0, "step": 0, "unit": "", "n": 0}], "voice": "Warm", "greeting": "Thanks for calling DeepWork. I''m Fin, an automated assistant, and this call may be recorded. How can I help you today?", "version": 7, "version_history": [[7, "20 Nov", "Amina Khan", "Rush dates now go to a person (E4)"]]}'::jsonb, 'Amina Khan') ON CONFLICT (key) DO NOTHING;
