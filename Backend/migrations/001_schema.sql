@@ -263,4 +263,6 @@ CREATE INDEX IF NOT EXISTS site_visits_started_idx ON site_visits (started_at);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS notes_read_at timestamptz;
 ALTER TABLE calls ADD COLUMN IF NOT EXISTS analysis jsonb NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE email_log ADD COLUMN IF NOT EXISTS html text;
+ALTER TABLE email_log ADD COLUMN IF NOT EXISTS delivered_at timestamptz;
+ALTER TABLE email_log ADD COLUMN IF NOT EXISTS failed_at timestamptz;
 ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS demo boolean NOT NULL DEFAULT false;

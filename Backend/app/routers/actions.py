@@ -697,11 +697,17 @@ def _email_row(c, eid: str | int) -> dict:
     return e
 
 
+# Sending again starts a fresh timeline. The old message id is dropped too, so a late
+# report about the earlier message cannot change this one.
+_SEND_AGAIN = ("status = 'Queued', attempts = 0, next_attempt_at = now(), last_error = NULL, provider_id = NULL, "
+               "sent_at = NULL, delivered_at = NULL, failed_at = NULL")
+
+
 @router.post("/emails/{eid}/retry")
 def retry_email(eid: str, tasks: BackgroundTasks, user: dict = Depends(current_user)):
     with db.tx() as c:
         e = _email_row(c, eid)
-        c.execute("UPDATE email_log SET status = 'Queued', attempts = 0, next_attempt_at = now(), last_error = NULL WHERE id = %s", (e["id"],))
+        c.execute(f"UPDATE email_log SET {_SEND_AGAIN} WHERE id = %s", (e["id"],))
     tasks.add_task(mail.send_pending)
     return {"ok": True, "sending": get_settings().email_enabled}
 
@@ -716,8 +722,7 @@ def resend_email(eid: str, body: FixIn, tasks: BackgroundTasks, user: dict = Dep
     to = str(body.to).strip()
     with db.tx() as c:
         e = _email_row(c, eid)
-        c.execute("""UPDATE email_log SET to_email = %s, status = 'Queued', attempts = 0, next_attempt_at = now(), last_error = NULL
-                     WHERE id = %s""", (to, e["id"]))
+        c.execute(f"UPDATE email_log SET to_email = %s, {_SEND_AGAIN} WHERE id = %s", (to, e["id"]))
         if e["ref"] and e["kind"].startswith("Customer"):
             c.execute("UPDATE orders SET email = %s WHERE number = %s AND lower(coalesce(email, '')) = lower(%s)", (to, e["ref"], e["to_email"]))
     tasks.add_task(mail.send_pending)

@@ -9,6 +9,7 @@ from .. import db
 from ..config import get_settings
 from ..deps import current_user
 from ..services import agent_setup, insights, knowledge, settings_store, visits
+from ..services import email as mail
 from ..services.orders import money
 from ..timefmt import (MONTHS, ago_label, tz, day_month, day_offset, days_ago_list, hhmm, hours_since, local, local_midnight,
                        mmss, now, today_local, when_label)
@@ -950,13 +951,37 @@ def settings_screen(user: dict = Depends(current_user)):
 
 # ---------------------------------------------------------------- emails
 
+def _email_events(r: dict, enabled: bool) -> list:
+    """What happened to one email, oldest first: [text, time, kind] (kind picks the dot colour)."""
+    t = lambda x: hhmm(x) if x else ""
+    ev = [["Queued", t(r["created_at"]), "ok"]]
+    if r["sent_at"]:
+        ev.append(["Sent", t(r["sent_at"]), "ok"])
+    st, err = r["status"], (r["last_error"] or "").rstrip(".")
+    if st == "Delivered":
+        ev.append(["Delivered to inbox", t(r["delivered_at"] or r["sent_at"]), "done"])
+    elif st == "Bounced":
+        ev.append([f"Rejected: {err or 'the receiving server refused it'}", t(r["failed_at"] or r["sent_at"] or r["created_at"]), "bad"])
+    elif st == "Retrying":
+        ev.append([f"Attempt {r['attempts']} of {mail.MAX_ATTEMPTS} failed" + (f": {err}" if err else ""), "", "warn"])
+        if r["demo"]:
+            ev.append(["Sample from the design, so it is never sent", "", "next"])
+        elif r["next_attempt_at"] and r["next_attempt_at"] > now():
+            ev.append(["Next automatic try", t(r["next_attempt_at"]), "next"])
+        else:
+            ev.append(["Next automatic try: any moment now", "", "next"])
+    elif st == "Queued":
+        ev.append(["Waiting to send" if enabled else "Waiting: sending starts once a Resend key is added", "", "next"])
+    return ev
+
+
 @router.get("/emails")
 def emails_screen(user: dict = Depends(current_user)):
     rows = db.all_rows("SELECT * FROM email_log ORDER BY created_at DESC LIMIT 200")
+    enabled = get_settings().email_enabled
     R = [[f"e{r['id']}", when_label(r["created_at"]), r["kind"], r["to_email"], r["ref"] or "", r["status"], r["subject"], r["body"],
-          r["cta"], r["id"], r["attempts"], r["last_error"] or ""] for r in rows]
-    from ..config import get_settings
-    return {"R": R, "enabled": get_settings().email_enabled, "nav": nav_data(user)}
+          r["cta"], r["id"], r["attempts"], r["last_error"] or "", _email_events(r, enabled), r["demo"]] for r in rows]
+    return {"R": R, "enabled": enabled, "nav": nav_data(user)}
 
 
 # ---------------------------------------------------------------- overview, mobile, analytics

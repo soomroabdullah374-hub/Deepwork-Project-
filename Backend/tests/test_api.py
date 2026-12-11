@@ -385,3 +385,65 @@ def test_analytics_numbers_come_from_the_calls(client, auth):
         assert all(len(q) == 4 for q in r["TQ"]) and r["srcNote"].endswith(".")
     nda = [q for q in R["30"]["TQ"] if q[0] == "Do you sign NDAs?"]
     assert nda and nda[0][3] is True  # still an open knowledge gap, so it shows in red
+
+
+def test_email_resend_retry_and_what_happened(client, auth, settings, monkeypatch):
+    from app import db
+    from app.services import email as mail
+
+    class Resp:
+        def __init__(self, code, body):
+            self.status_code, self._body, self.text = code, body, str(body)
+
+        def json(self):
+            return self._body
+
+    answers, sent_to = {}, []
+
+    def fake_post(url, **kw):  # Resend's reply for each address; anything else is accepted
+        to = kw["json"]["to"][0]
+        sent_to.append(to)
+        return answers.get(to) or Resp(200, {"id": "msg_" + to})
+
+    monkeypatch.setattr(mail.httpx, "post", fake_post)
+
+    def add(to, status="Queued"):
+        return db.one_row("""INSERT INTO email_log (kind, to_email, status, subject, body, attempts, last_error)
+                             VALUES ('Customer confirmation', %s, %s, 'Your order', 'Hi', 1, %s) RETURNING id""",
+                          (to, status, "Mailbox not found" if status == "Bounced" else None))["id"]
+
+    def row(eid):
+        r = next(x for x in client.get("/api/screens/emails", headers=auth).json()["R"] if x[9] == eid)
+        return r[5], r[3], [e[0] for e in r[12]]
+
+    # a bounced address, fixed and sent again: without a Resend key it waits in the queue
+    eid = add("nadia@exmaple.com", "Bounced")
+    assert row(eid) == ("Bounced", "nadia@exmaple.com", ["Queued", "Rejected: Mailbox not found"])
+    settings.resend_api_key = ""
+    r = client.post(f"/api/emails/e{eid}/resend", json={"to": "nadia@example.com"}, headers=auth)
+    assert r.json() == {"ok": True, "sending": False}
+    assert row(eid) == ("Queued", "nadia@example.com", ["Queued", "Waiting: sending starts once a Resend key is added"])
+    assert client.post(f"/api/emails/e{eid}/resend", json={"to": "not an address"}, headers=auth).status_code == 422
+
+    # with a key it goes out, and Resend's delivery event marks it delivered
+    settings.resend_api_key = "re_test"
+    assert client.post(f"/api/emails/e{eid}/retry", headers=auth).json() == {"ok": True, "sending": True}
+    assert "nadia@example.com" in sent_to and row(eid)[0] == "Sent"
+    mail.apply_webhook({"type": "email.delivered", "data": {"email_id": "msg_nadia@example.com"}})
+    assert row(eid) == ("Delivered", "nadia@example.com", ["Queued", "Sent", "Delivered to inbox"])
+
+    # sending again starts a fresh timeline, and a late report about the earlier message is ignored
+    settings.resend_api_key = ""
+    client.post(f"/api/emails/e{eid}/resend", json={"to": "nadia.k@example.com"}, headers=auth)
+    mail.apply_webhook({"type": "email.bounced", "data": {"email_id": "msg_nadia@example.com", "bounce": {"message": "Old"}}})
+    assert row(eid) == ("Queued", "nadia.k@example.com", ["Queued", "Waiting: sending starts once a Resend key is added"])
+    settings.resend_api_key = "re_test"
+
+    # an address Resend refuses fails at once; a server error is tried again later
+    bad, busy = add("bad@nowhere.example"), add("busy@slow.example")
+    answers["bad@nowhere.example"] = Resp(422, {"message": "Invalid `to` field"})
+    answers["busy@slow.example"] = Resp(503, {"message": "Service unavailable"})
+    mail.send_pending()
+    assert row(bad) == ("Bounced", "bad@nowhere.example", ["Queued", "Rejected: Invalid `to` field"])
+    status, _, events = row(busy)
+    assert status == "Retrying" and events[1] == "Attempt 2 of 5 failed: 503: Service unavailable" and events[2] == "Next automatic try"

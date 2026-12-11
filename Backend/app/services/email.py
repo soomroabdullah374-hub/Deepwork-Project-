@@ -19,7 +19,7 @@ from .orders import first_name, money
 
 log = logging.getLogger("deepwork.email")
 RESEND_URL = "https://api.resend.com/emails"
-MAX_ATTEMPTS = 6
+MAX_ATTEMPTS = 5             # then the email counts as failed (the Email log says "attempt 3 of 5")
 
 
 def queue(conn: Connection, *, kind: str, to: str, ref: str | None, subject: str, body: str, cta: str = "",
@@ -97,8 +97,9 @@ def send_pending(limit: int = 20) -> int:
             status = "Bounced"
         db.run("""UPDATE email_log SET status = %s, provider_id = coalesce(%s, provider_id), last_error = %s,
                          sent_at = CASE WHEN %s = 'Sent' THEN now() ELSE sent_at END,
+                         failed_at = CASE WHEN %s = 'Bounced' THEN now() ELSE failed_at END,
                          next_attempt_at = CASE WHEN %s = 'Retrying' THEN next_attempt_at ELSE NULL END
-                  WHERE id = %s""", (status, pid, err, status, status, e["id"]))
+                  WHERE id = %s""", (status, pid, err, status, status, status, e["id"]))
         if status == "Sent":
             sent += 1
         elif status == "Bounced" and not e["kind"].startswith("Owner"):
@@ -129,9 +130,6 @@ def _cta_url(kind: str, ref: str | None) -> str:
     return s.dashboard_url + "/orders" + (f"?id={ref}" if ref else "")
 
 
-def resend_one(email_id: int) -> bool:
-    """Put a failed email back in the queue (dashboard "Resend" button)."""
-    return db.run("UPDATE email_log SET status = 'Queued', attempts = 0, next_attempt_at = now(), last_error = NULL WHERE id = %s", (email_id,)) > 0
 
 
 def verify_webhook(headers: dict, body: bytes) -> bool:
@@ -157,8 +155,18 @@ def apply_webhook(event: dict) -> None:
     eid = (event.get("data") or {}).get("email_id")
     status = {"email.delivered": "Delivered", "email.bounced": "Bounced", "email.complained": "Bounced",
               "email.delivery_delayed": "Retrying", "email.sent": "Sent"}.get(kind)
-    if eid and status:
-        db.run("UPDATE email_log SET status = %s WHERE provider_id = %s AND status <> 'Delivered'", (status, eid))
+    if not (eid and status):
+        return
+    data = event.get("data") or {}
+    why = None
+    if status == "Bounced":
+        bounce = data.get("bounce") if isinstance(data.get("bounce"), dict) else {}
+        why = (bounce.get("message") or ("Marked as spam by the receiver" if kind == "email.complained" else "The receiving server refused it"))[:300]
+    db.run("""UPDATE email_log SET status = %s,
+                     delivered_at = CASE WHEN %s = 'Delivered' THEN now() ELSE delivered_at END,
+                     failed_at = CASE WHEN %s = 'Bounced' THEN now() ELSE failed_at END,
+                     last_error = coalesce(%s, last_error)
+               WHERE provider_id = %s AND status <> 'Delivered'""", (status, status, status, why, eid))
 
 
 # ---------------------------------------------------------------- the emails the system sends
