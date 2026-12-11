@@ -53,6 +53,25 @@ def track_order(number: str):
     return view
 
 
+# The orders the design's "Try a sample" row offers; other demo orders fill in after them
+SAMPLE_ORDERS = ["DW-2026-0042", "DW-2026-0056", "DW-2026-0060"]
+
+
+@router.get("/track-samples")
+def track_samples():
+    """Up to three sample orders for "Try a sample" on the order tracker. Demo data only, so a customer's order is
+    never offered, and the row goes away once the demo data is cleared."""
+    with db.tx() as c:
+        rows = c.execute("SELECT number FROM orders WHERE demo AND status <> 'Cancelled' "
+                         "ORDER BY number <> ALL(%s), number LIMIT 3", (SAMPLE_ORDERS,)).fetchall()
+    out = []
+    for r in rows:
+        view = orders.tracking_view(r["number"])
+        if view:
+            out.append({"number": r["number"], **view})
+    return out
+
+
 class ProjectRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     picks: list[int] = Field(min_length=1, max_length=9)

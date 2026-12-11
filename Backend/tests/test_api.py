@@ -38,6 +38,26 @@ def test_website_request_reaches_the_dashboard(client, auth):
     assert track.status_code == 200 and track.json()["name"] == "Nadia"
 
 
+def test_tracker_samples_are_demo_orders_only(client):
+    from app import db
+    samples = client.get("/api/public/track-samples").json()
+    numbers = [s["number"] for s in samples]
+    with db.tx() as c:
+        demo = [r["number"] for r in c.execute("SELECT number FROM orders WHERE demo AND status <> 'Cancelled' ORDER BY number")]
+    assert 1 <= len(numbers) <= 3 and set(numbers) <= set(demo)
+    design = [n for n in ["DW-2026-0042", "DW-2026-0056", "DW-2026-0060"] if n in demo]
+    assert numbers[:len(design)] == design  # the design's samples first
+    assert all({"name", "items", "stage", "due", "times", "headline", "coord"} <= set(s) for s in samples)
+    # once the demo data is gone, no order is offered, however many customers there are
+    try:
+        with db.tx() as c:
+            c.execute("UPDATE orders SET demo = false WHERE number = ANY(%s)", (demo,))
+        assert client.get("/api/public/track-samples").json() == []
+    finally:
+        with db.tx() as c:
+            c.execute("UPDATE orders SET demo = true WHERE number = ANY(%s)", (demo,))
+
+
 def test_move_order_and_cancel_needs_a_reason(client, auth):
     number = client.get("/api/screens/orders", headers=auth).json()["B"][0][0]
     assert client.patch(f"/api/orders/{number}", json={"status": "Confirmed"}, headers=auth).status_code == 200
