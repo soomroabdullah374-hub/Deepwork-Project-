@@ -7,7 +7,7 @@ from pydantic import BaseModel, EmailStr, Field
 
 from .. import db
 from ..deps import chat_limit, forms_limit, lookup_limit
-from ..services import assistant, callbacks, orders
+from ..services import assistant, callbacks, orders, settings_store
 from ..services import email as mail
 from ..timefmt import day_month, WEEKDAYS, MONTHS
 
@@ -105,13 +105,14 @@ def contact(body: ContactMessage, tasks: BackgroundTasks):
     if found:
         facts.insert(0, ["Order", found.group(0)])
     first = name.split()[0]
-    replies = [
-        f"Hi {first}, thanks for your message. I'll look into it and get back to you today. Amina, DeepWork",
-        f"Hello {first}. Thanks for getting in touch. Could you tell me a little more so I can help? Amina",
-        f"Hi {first}! Got your message, on it. Amina",
-    ]
     ini = "".join(w[0] for w in name.split()[:2]).upper()
     with db.tx() as c:
+        me = settings_store.owner_first_name(c)
+        replies = [
+            f"Hi {first}, thanks for your message. I'll look into it and get back to you today. {me}, DeepWork",
+            f"Hello {first}. Thanks for getting in touch. Could you tell me a little more so I can help? {me}",
+            f"Hi {first}! Got your message, on it. {me}",
+        ]
         c.execute(
             """INSERT INTO inbox_messages (kind, name, email, contact, body, facts, replies, data, order_number)
                VALUES ('Message', %s, %s, %s, %s, %s, %s, %s, %s)""",

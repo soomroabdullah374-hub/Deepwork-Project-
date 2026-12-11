@@ -13,7 +13,7 @@ import anthropic
 from .. import db
 from ..config import get_settings
 from ..timefmt import now, local, WEEKDAYS, MONTHS
-from . import knowledge
+from . import knowledge, settings_store
 from .cards import CARDS
 
 log = logging.getLogger("deepwork.assistant")
@@ -60,12 +60,13 @@ def _c(code: str) -> dict:
 
 def rules_answer(q: str) -> dict:
     t = q.lower()
+    me = settings_store.owner_first_name()
 
     def has(p: str) -> bool:
         return re.search(p, t) is not None
 
     if has(r"person|human|someone|agent|manager|talk to"):
-        return {"text": "Of course. Amina from the team can call you, or you can ring the studio now.", "person": True, "chips": ["How much is a website?", "Track my order"]}
+        return {"text": f"Of course. {me} from the team can call you, or you can ring the studio now.", "person": True, "chips": ["How much is a website?", "Track my order"]}
     if has(r"call me|call back|callback"):
         return {"text": "Sure. I've opened the call-back booking for you. Pick a time that suits you.", "tab": 1}
     if has(r"order|track|status|dw-"):
@@ -85,11 +86,11 @@ def rules_answer(q: str) -> dict:
     if has(r"pay|advance|bank|deposit"):
         return {"text": "We take bank transfer. Half is paid to start, and the rest on delivery.", "src": "Payment policy", "chips": ["Do you give refunds?", "Start this project"]}
     if has(r"refund|money back"):
-        return {"text": "The advance is refunded in full if work hasn't started. After that, Amina decides case by case. Want me to connect you?", "src": "Payment policy", "chips": ["Talk to a person"]}
+        return {"text": f"The advance is refunded in full if work hasn't started. After that, {me} decides case by case. Want me to connect you?", "src": "Payment policy", "chips": ["Talk to a person"]}
     if has(r"document"):
         return {"text": "Yes. You send us your FAQs, price lists or policies as PDFs or Word files, and the chatbot answers only from those.", "src": "Services FAQ", "chips": ["Start this project"]}
     if has(r"start this project|start a project"):
-        return {"text": "Great. The project form takes about two minutes, and Amina replies within one working day. You can open it below.", "chips": ["Talk to a person"]}
+        return {"text": f"Great. The project form takes about two minutes, and {me} replies within one working day. You can open it below.", "chips": ["Talk to a person"]}
     if has(r"shop|store|e-?commerce|sell online"):
         return {"text": "Yes. An online store with products, cart, checkout and order emails is $2,400 and takes about 14 working days.", "card": _c("WEB-003"), "src": "Price list", "chips": ["How do I pay?", "Start this project"]}
     if has(r"web|site|landing"):

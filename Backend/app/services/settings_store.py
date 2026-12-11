@@ -15,6 +15,16 @@ DEFAULT_BUSINESS = {
 ALERT_ROWS = {"new_order": 0, "needs_review": 1, "escalation": 2, "callback": 3, "email_failed": 4}
 
 
+def owner_first_name(conn: Connection | None = None) -> str:
+    """First name of the studio owner (the first owner account), used to sign replies Fin drafts."""
+    sql = "SELECT name FROM users WHERE role = 'Owner' ORDER BY id LIMIT 1"
+    row = conn.execute(sql).fetchone() if conn else db.one_row(sql)
+    if not row:
+        from ..config import get_settings
+        row = {"name": get_settings().admin_name}
+    return (row["name"] or "The team").split()[0]
+
+
 def get(key: str, conn: Connection | None = None) -> dict:
     sql = "SELECT value FROM app_settings WHERE key = %s"
     row = conn.execute(sql, (key,)).fetchone() if conn else db.one_row(sql, (key,))

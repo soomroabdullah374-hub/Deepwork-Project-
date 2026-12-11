@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from .. import db
+from ..config import get_settings
 from ..deps import current_user
 from ..services import knowledge, settings_store
 from ..services.orders import money
@@ -163,9 +164,9 @@ def top_data(c, user: dict, counts: dict) -> dict:
         why = (r["review_reason"] or "needs a look").rstrip(".")
         note("order", f"{r['customer_name']}'s order {r['number']} needs review: {why[0].lower() + why[1:]}", r["created_at"],
              "DashOrders.dc.html", "Review", 1)
-    for r in c.execute("""SELECT name, data, created_at FROM inbox_messages WHERE kind = 'Call back' AND status = 'open' AND created_at > %s
+    for r in c.execute("""SELECT id, name, data, created_at FROM inbox_messages WHERE kind = 'Call back' AND status = 'open' AND created_at > %s
                           ORDER BY created_at DESC LIMIT 3""", (week,)):
-        note("book", f"{r['name']} asked for a call back", r["created_at"], "DashInbox.dc.html", "Open", 1)
+        note("book", f"{r['name']} asked for a call back", r["created_at"], f"DashInbox.dc.html?m=m{r['id']}", "Open", 1)
     for r in c.execute("""SELECT kind, ref, status, attempts, created_at FROM email_log WHERE status IN ('Retrying', 'Bounced')
                           AND created_at > %s ORDER BY created_at DESC LIMIT 3""", (week,)):
         what = f"is retrying (attempt {r['attempts']} of 5)" if r["status"] == "Retrying" else "bounced"
@@ -589,11 +590,11 @@ def call_screen(ref: str | None = Query(default=None), user: dict = Depends(curr
         digits = re.sub(r"\D", "", r["caller_phone"] or "")[-10:]
         if len(digits) == 10:
             hist = c.execute("""SELECT ref, started_at, duration_sec, outcome, title, order_number FROM calls
-                                WHERE right(regexp_replace(caller_phone, '\D', '', 'g'), 10) = %s ORDER BY started_at DESC""",
+                                WHERE right(regexp_replace(caller_phone, '\\D', '', 'g'), 10) = %s ORDER BY started_at DESC""",
                              (digits,)).fetchall()
             mine = c.execute("""SELECT o.number, o.business, o.status, coalesce(sum(i.price_cents), 0) AS v FROM orders o
                                 LEFT JOIN order_items i ON i.order_id = o.id
-                                WHERE right(regexp_replace(coalesce(o.phone, ''), '\D', '', 'g'), 10) = %s
+                                WHERE right(regexp_replace(coalesce(o.phone, ''), '\\D', '', 'g'), 10) = %s
                                 GROUP BY o.id ORDER BY o.created_at DESC""", (digits,)).fetchall()
         else:
             hist = [r]
@@ -772,7 +773,9 @@ def _inbox_ctx(c, m: dict) -> list:
             rows.append(["Last order", orders[-1]["number"], orders[-1]["status"]])
     else:
         rows = [["First contact", "New lead", facts.get("Came from") or facts.get("Booked by") or "Website"]]
-        if facts.get("About"):
+        if facts.get("About") == "Voicemail":
+            rows.append(["Interested in", "Not said yet", "play the voicemail"])
+        elif facts.get("About"):
             rows.append(["Interested in", facts["About"], ""])
     rows.append(["Best time" if m["kind"] == "Call back" else "Reply by", facts.get("Wants") or "Within one working day", m["contact"]])
     return rows[:3]
@@ -781,8 +784,10 @@ def _inbox_ctx(c, m: dict) -> list:
 @router.get("/inbox")
 def inbox_screen(user: dict = Depends(current_user)):
     with db.tx() as c:
+        # open first, call backs (someone is waiting for the phone) before messages, newest first
         rows = c.execute("""SELECT * FROM inbox_messages WHERE status = 'open' OR handled_at > now() - interval '7 days'
-                            ORDER BY created_at DESC LIMIT 200""").fetchall()
+                            ORDER BY (status <> 'open'), (kind <> 'Call back'), coalesce(handled_at, created_at) DESC LIMIT 200""").fetchall()
+        can_text = bool(get_settings().voice_enabled and get_settings().twilio_phone_number)
         M, DUE, CTX = [], {}, {}
         for m in rows:
             mid = f"m{m['id']}"
@@ -790,10 +795,11 @@ def inbox_screen(user: dict = Depends(current_user)):
             M.append({"id": mid, "kind": m["kind"], "name": m["name"], "ini": d.get("ini") or initials(m["name"]), "contact": m["contact"],
                       "when": when_label(m["created_at"], with_time=False, plain_today=True), "body": m["body"], "facts": m["facts"] or [],
                       "replies": m["replies"] or [], "call": m["kind"] == "Call back", "done": m["status"] != "open",
+                      "how": d.get("how") or "Handled", "voicemail": bool(d.get("recording")), "read": bool(d.get("read")),
                       "email": m["email"] or "", "phone": m["phone"] or ""})
             DUE[mid] = _inbox_due(m)
             CTX[mid] = _inbox_ctx(c, m)
-    return {"M": M, "DUE": DUE, "CTX": CTX, "nav": nav_data(user)}
+    return {"M": M, "DUE": DUE, "CTX": CTX, "canText": can_text, "nav": nav_data(user)}
 
 
 # ---------------------------------------------------------------- knowledge
@@ -1056,9 +1062,9 @@ def overview_screen(user: dict = Depends(current_user)):
     TD = []
     for e in open_esc[:2]:
         TD.append({"title": f"Call {e['customer_name']} back", "sub": f"{e['reason']}, waiting {hours_since(e['created_at'])} h" if hours_since(e["created_at"]) else e["reason"],
-                   "tag": "Urgent", "tc": ["#FBEDE9", "#9E2F1F"], "href": "DashEscalations.dc.html", "m": 0.92, "mc": "#C2412D"})
+                   "tag": "Urgent", "tc": ["#FBEDE9", "#9E2F1F"], "href": "DashEscalations.dc.html?ref=" + e["ref"], "m": 0.92, "mc": "#C2412D"})
     for cb in callbacks[: max(0, 3 - len(TD))]:
-        TD.append({"title": f"Call back {cb['name']}", "sub": cb["body"][:70], "tag": "Today", "tc": ["#FBF3DF", "#7A5C0E"], "href": "DashInbox.dc.html", "m": 0.55, "mc": "#C99A2E"})
+        TD.append({"title": f"Call back {cb['name']}", "sub": cb["body"][:70], "tag": "Today", "tc": ["#FBF3DF", "#7A5C0E"], "href": f"DashInbox.dc.html?m=m{cb['id']}", "m": 0.55, "mc": "#C99A2E"})
     if review_n["n"]:
         TD.append({"title": f"Review {review_n['n']} order{'s' if review_n['n'] > 1 else ''}", "sub": ("Includes a " + money(review_n["big"]) + " order" + (" and a quote request" if review_n["quote"] else "")),
                    "tag": "Before 9:00", "tc": ["#F2EFE8", "#5E5D59"], "href": "DashOrders.dc.html", "m": 0.3, "mc": "#B5B2A7"})

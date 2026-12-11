@@ -310,12 +310,12 @@ async def voicemail(request: Request):
         with db.tx() as c:
             if url and c.execute("SELECT 1 FROM inbox_messages WHERE data->>'recording' = %s", (url,)).fetchone():
                 return
-            body = f"Left a voicemail ({secs} seconds). Listen to it from the link, then call back."
+            body = f"Left a voicemail ({secs} seconds). Play it here, then call back."
             c.execute("""INSERT INTO inbox_messages (kind, name, phone, contact, body, facts, replies, data)
                          VALUES ('Call back', %s, %s, %s, %s, %s, %s, %s)""",
                       ("Voicemail from " + caller, caller, caller, body,
                        db.jsonb([["About", "Voicemail"], ["Length", f"{secs} s"], ["Booked by", "Phone line, after hours"]]),
-                       db.jsonb([f"Hi, this is Amina from DeepWork returning your call. When is a good time to talk?"]),
+                       db.jsonb([f"Hi, this is {settings_store.owner_first_name(c)} from DeepWork returning your call. When is a good time to talk?"]),
                        db.jsonb({"ini": "VM", "call": True, "recording": url + ".mp3" if url else ""})))
             mail.callback_email(c, "Voicemail", caller, "as soon as you can", "Voicemail left on the phone line")
     await asyncio.to_thread(_save)

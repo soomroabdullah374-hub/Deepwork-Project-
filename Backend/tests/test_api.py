@@ -96,3 +96,42 @@ def test_fin_knows_how_an_earlier_escalation_was_settled():
     assert "new date Saturday" in text and "<caller_history>" in text
     assert fin_voice.caller_history("+923005550199") == ""
     assert fin_voice.caller_history("Unknown") == ""
+
+
+def test_voicemail_plays_from_the_inbox(client, auth, monkeypatch):
+    from app import db
+    from app.services import phone
+    row = db.one_row("""INSERT INTO inbox_messages (kind, name, phone, contact, body, facts, replies, data)
+                        VALUES ('Call back', 'Voicemail from +92 300 555 0102', '+92 300 555 0102', '+92 300 555 0102', 'Left a voicemail.',
+                                '[]', '["Hi"]', '{"recording": "https://api.twilio.com/2010-04-01/Accounts/AC1/Recordings/RE1.mp3"}') RETURNING id""")
+    asked = []
+    monkeypatch.setattr(phone, "fetch_recording", lambda url: asked.append(url) or b"ID3audio")
+    r = client.get(f"/api/inbox/m{row['id']}/voicemail", headers=auth)
+    assert r.status_code == 200 and r.content == b"ID3audio" and r.headers["content-type"] == "audio/mpeg"
+    assert asked == ["https://api.twilio.com/2010-04-01/Accounts/AC1/Recordings/RE1"]
+    m = next(x for x in client.get("/api/screens/inbox", headers=auth).json()["M"] if x["id"] == f"m{row['id']}")
+    assert m["voicemail"] is True and m["replies"] == ["Hi"]
+    others = [x for x in client.get("/api/screens/inbox", headers=auth).json()["M"] if not x["voicemail"]]
+    assert client.get(f"/api/inbox/{others[0]['id']}/voicemail", headers=auth).status_code == 404
+
+
+def test_drafted_replies_use_the_owner_name(client):
+    r = client.post("/api/public/contact", json={"name": "Nadia Ali", "topic": "Something else", "body": "Hello there", "email": "nadia@example.com"},
+                    headers={"X-Requested-With": "deepwork"})
+    assert r.status_code in (200, 201), r.text
+    from app import db
+    replies = db.one_row("SELECT replies FROM inbox_messages WHERE email = 'nadia@example.com' ORDER BY id DESC LIMIT 1")["replies"]
+    owner = db.one_row("SELECT name FROM users WHERE role = 'Owner' ORDER BY id LIMIT 1")["name"].split()[0]
+    assert all(owner in t for t in replies) and not any("Amina" in t for t in replies if owner != "Amina")
+
+
+def test_inbox_puts_call_backs_first_and_remembers_what_was_seen(client, auth):
+    d = client.get("/api/screens/inbox", headers=auth).json()
+    still_open = [m for m in d["M"] if not m["done"]]
+    kinds = [m["kind"] for m in still_open]
+    assert kinds == sorted(kinds, key=lambda k: k != "Call back")
+    assert d["canText"] is False
+    mid = still_open[-1]["id"]
+    assert client.post(f"/api/inbox/{mid}/read", headers=auth).status_code == 200
+    m = next(x for x in client.get("/api/screens/inbox", headers=auth).json()["M"] if x["id"] == mid)
+    assert m["read"] is True

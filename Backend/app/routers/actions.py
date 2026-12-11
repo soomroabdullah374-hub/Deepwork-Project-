@@ -279,6 +279,28 @@ def inbox_reopen(mid: str, user: dict = Depends(current_user)):
     return {"ok": True}
 
 
+@router.post("/inbox/{mid}/read")
+def inbox_read(mid: str, user: dict = Depends(current_user)):
+    """Someone on the team has opened the message: it no longer shows as new."""
+    db.run("""UPDATE inbox_messages SET data = data || '{"read": true}'::jsonb WHERE id = %s""", (num_id(mid, "m"),))
+    return {"ok": True}
+
+
+@router.get("/inbox/{mid}/voicemail")
+def inbox_voicemail(mid: str, user: dict = Depends(current_user)):
+    """The voicemail a caller left, for the player in the inbox."""
+    m = db.one_row("SELECT data FROM inbox_messages WHERE id = %s", (num_id(mid, "m"),))
+    if not m:
+        _404("Message")
+    url = ((m["data"] or {}).get("recording") or "").removesuffix(".mp3")
+    if not url:
+        raise HTTPException(404, "There is no voicemail recording for this message.")
+    audio = phone.fetch_recording(url)
+    if audio is None:
+        raise HTTPException(502, "The voicemail could not be loaded from the phone provider. Try again.")
+    return Response(content=audio, media_type="audio/mpeg", headers={"Cache-Control": "private, no-store"})
+
+
 @router.post("/inbox/{mid}/call")
 def inbox_call(mid: str, user: dict = Depends(current_user)):
     """Ring the signed-in owner's phone and connect them to the person who asked for a call back."""

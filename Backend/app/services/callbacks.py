@@ -66,10 +66,11 @@ def book(*, name: str, phone: str, day: date, hhmm: str, topic: str = "", source
             facts = [["About", topic or "Not given"], ["Booked by", "Website" if source != "phone" else "Fin, on a call"], ["Wants", when]]
             ini = "".join(w[0] for w in name.split()[:2]).upper() or "?"
             first = name.split()[0]
+            me = settings_store.owner_first_name(c)
             replies = [
-                f"Hi {first}, thanks for booking a call. I'll ring you on {when}. Amina, DeepWork",
-                f"Hello {first}. Confirming our call on {when}. If another time suits better, reply with it. Amina",
-                f"Hi {first}! Speak soon, {when}. Amina",
+                f"Hi {first}, thanks for booking a call. I'll ring you on {when}. {me}, DeepWork",
+                f"Hello {first}. Confirming our call on {when}. If another time suits better, reply with it. {me}",
+                f"Hi {first}! Speak soon, {when}. {me}",
             ]
             inbox = c.execute(
                 """INSERT INTO inbox_messages (kind, name, phone, contact, body, facts, replies, data)
