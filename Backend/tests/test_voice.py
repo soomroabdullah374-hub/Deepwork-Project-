@@ -304,3 +304,78 @@ def test_settings_test_call_passes_when_1_is_pressed(client, auth, monkeypatch, 
     assert hook("/api/voice/test-call/key", {"CallSid": "CA_test_2", "Digits": "1"}).status_code == 200  # late key: ignored
     settings.owner_phone = "+923001234567"
     assert test()["state"] == "failed"
+
+
+# ---------------------------------------------------------------- call-back reminders and text replies
+
+def test_numbers_are_dialled_in_full():
+    from app.services import phone
+    assert phone.to_e164("0300 123 4567") == "+923001234567"
+    assert phone.to_e164("+44 20 7946 0000") == "+442079460000"
+    assert phone.to_e164("0044 20 7946 0000") == "+442079460000"
+    assert phone.to_e164("92 300 1234567") == "+923001234567"
+    assert phone.to_e164("300-1234567") == "+923001234567"
+    assert phone.to_e164("") == ""
+
+
+def test_callers_get_a_text_the_hour_before_and_can_reply(client, settings, auth, monkeypatch):
+    from datetime import timedelta
+
+    from app.services import callbacks, phone
+    from app.timefmt import now
+    settings.twilio_account_sid, settings.twilio_auth_token, settings.twilio_phone_number = "AC1", "token123", "+922100000000"
+    texts = []
+    monkeypatch.setattr(phone, "_post", lambda path, data: texts.append((path, data)) or {"sid": "SM1"})
+    soon = now() + timedelta(minutes=50)
+    later = now() + timedelta(hours=5)
+    db.run("INSERT INTO callbacks (name, phone, slot_at, created_at) VALUES ('Sana Mirza', '0300 555 0101', %s, now() - interval '1 day')", (soon,))
+    db.run("INSERT INTO callbacks (name, phone, slot_at, created_at) VALUES ('Late Booker', '0300 555 0102', %s, now())", (soon + timedelta(minutes=1),))
+    db.run("INSERT INTO callbacks (name, phone, slot_at, created_at) VALUES ('Next Week', '0300 555 0103', %s, now() - interval '1 day')", (later,))
+
+    assert callbacks.send_reminders() == 1          # only the call within the hour, booked earlier
+    assert callbacks.send_reminders() == 0          # and only once
+    (path, data), = texts
+    assert path == "Messages" and data["To"] == "+923005550101" and data["From"] == "+922100000000"
+    assert "will call you today at" in data["Body"] and "reply to this text" in data["Body"]
+
+    # The caller answers the text: it lands in the inbox next to their booking
+    sms = {"From": "+923005550101", "Body": "Can we make it 4 pm instead?"}
+    r = client.post("/api/voice/sms", content=urlencode(sms),
+                    headers={"X-Twilio-Signature": sign("token123", "https://api.test.example/api/voice/sms", sms),
+                             "Content-Type": "application/x-www-form-urlencoded"})
+    assert r.status_code == 200 and "<Response/>" in r.text
+    m = db.one_row("SELECT * FROM inbox_messages WHERE body = 'Can we make it 4 pm instead?'")
+    assert m["kind"] == "Call back" and m["name"] == "Sana Mirza"
+    assert ["Came from", "Text message"] in m["facts"] and m["facts"][1][0] == "Booked call"
+    assert m["replies"][0].startswith("Hi Sana, no problem.")
+    # unsigned texts are refused
+    assert client.post("/api/voice/sms", content=urlencode(sms), headers={"Content-Type": "application/x-www-form-urlencoded"}).status_code == 403
+    db.run("DELETE FROM callbacks WHERE phone LIKE '0300 555 01%'")
+
+
+def test_no_reminders_without_a_phone_line(settings):
+    from app.services import callbacks
+    assert callbacks.send_reminders() == 0
+
+
+def test_website_hears_hours_owner_and_message_reference(client):
+    site = client.get("/api/public/site").json()
+    assert len(site["hours"]) == 7 and site["hours"][6][0] == 0
+    assert site["tz"] == "Asia/Karachi" and site["tzLabel"] == "PKT"
+    assert site["owner"] and site["email"]
+    r = client.post("/api/public/contact", json={"name": "Ref Test", "topic": "Pricing", "body": "How much is a logo?", "email": "ref@test.example"})
+    assert r.status_code == 200
+    ref = r.json()["ref"]
+    mid = db.one_row("SELECT id FROM inbox_messages WHERE email = 'ref@test.example'")["id"]
+    assert ref.endswith(f"-{mid:04d}") and ref.startswith("MSG-")
+
+
+def test_call_back_greeting_without_a_name(client):
+    from datetime import date, timedelta
+    day = date.today() + timedelta(days=1)
+    while day.weekday() >= 5:
+        day += timedelta(days=1)
+    r = client.post("/api/public/callbacks", json={"phone": "0300 555 0199", "date": day.isoformat(), "time": "11:00", "source": "contact"})
+    assert r.status_code == 200, r.text
+    m = db.one_row("SELECT name, replies FROM inbox_messages WHERE phone = '0300 555 0199'")
+    assert m["name"] == "Website visitor" and m["replies"][0].startswith("Hi, thanks for booking a call.")

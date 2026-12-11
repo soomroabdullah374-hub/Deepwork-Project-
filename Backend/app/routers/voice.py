@@ -23,7 +23,7 @@ from fastapi.responses import Response
 
 from .. import db
 from ..config import get_settings
-from ..services import agent_setup, fin_voice, phone, settings_store
+from ..services import agent_setup, callbacks, fin_voice, phone, settings_store
 from ..services import email as mail
 from ..timefmt import hhmm, now
 
@@ -323,6 +323,18 @@ async def voicemail(request: Request):
     await asyncio.to_thread(_save)
     mail.send_pending()
     return Response(status_code=204)
+
+
+@router.post("/sms")
+async def sms(request: Request):
+    """A text to the studio's number (set this URL as the number's Messaging webhook). Callers answer their call-back
+    reminder this way ("To change the time, reply to this text"); every text lands in the inbox for a person."""
+    p = await signed_form(request)
+    number, text = p.get("From", ""), (p.get("Body") or "").strip()
+    if number and text:
+        await asyncio.to_thread(callbacks.reply_by_text, number, text)
+        await asyncio.to_thread(mail.send_pending)
+    return twiml("<Response/>")
 
 
 @router.post("/recording")

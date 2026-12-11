@@ -11,7 +11,7 @@ from ..config import get_settings
 from ..deps import chat_limit, forms_limit, lookup_limit, visit_limit
 from ..services import assistant, callbacks, orders, settings_store, visits
 from ..services import email as mail
-from ..timefmt import day_month, mmss, now, tz, WEEKDAYS, MONTHS
+from ..timefmt import day_month, local, mmss, now, tz, WEEKDAYS, MONTHS
 
 router = APIRouter(prefix="/api/public", tags=["website"])
 
@@ -115,14 +115,15 @@ def contact(body: ContactMessage, tasks: BackgroundTasks):
             f"Hello {first}. Thanks for getting in touch. Could you tell me a little more so I can help? {me}",
             f"Hi {first}! Got your message, on it. {me}",
         ]
-        c.execute(
+        row = c.execute(
             """INSERT INTO inbox_messages (kind, name, email, contact, body, facts, replies, data, order_number)
-               VALUES ('Message', %s, %s, %s, %s, %s, %s, %s, %s)""",
+               VALUES ('Message', %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
             (name, str(body.email), str(body.email), body.body.strip(), db.jsonb(facts), db.jsonb(replies), db.jsonb({"ini": ini}),
-             found.group(0) if found else None))
+             found.group(0) if found else None)).fetchone()
         mail.message_email(c, name, str(body.email), body.topic, body.body.strip())
     tasks.add_task(mail.send_pending)
-    return {"ok": True}
+    # the reference the page shows under "Sent to the team"
+    return {"ok": True, "ref": f"MSG-{local(now()).year}-{row['id']:04d}"}
 
 
 @router.get("/callbacks/availability", dependencies=[Depends(lookup_limit)])
@@ -196,7 +197,8 @@ def fin_answering() -> bool:
 @router.get("/site")
 def site_settings(response: Response):
     """Website texts the owner edits in the dashboard (headline, phone number, notice bar, which sections show) and,
-    for the green line above the headline, how many callers are talking to Fin and whether Fin is answering at all."""
+    for the green line above the headline, how many callers are talking to Fin and whether Fin is answering at all.
+    "owner" is the first name the forms promise a reply from ("Amina will call you")."""
     w = settings_store.get("website")
     live = db.one_row("SELECT count(*) AS n FROM calls WHERE status = 'live'")["n"]
     response.headers["Cache-Control"] = "public, max-age=10"
@@ -204,7 +206,7 @@ def site_settings(response: Response):
     # so the footer, the About page and the contact page say when people reply.
     zone = get_settings().timezone
     return {k: w.get(k) for k in ("hl", "sub", "phone", "tg", "bannerText")} | {
-        "live_calls": live, "answering": fin_answering(),
+        "live_calls": live, "answering": fin_answering(), "owner": settings_store.owner_first_name(), "email": get_settings().contact_email,
         "hours": settings_store.business_days(), "tz": zone, "tzLabel": now().astimezone(tz()).tzname() or zone}
 
 

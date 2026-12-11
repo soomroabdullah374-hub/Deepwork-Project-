@@ -6,6 +6,7 @@ import base64
 import hashlib
 import hmac
 import logging
+import re
 import threading
 from html import escape
 from urllib.parse import urlencode
@@ -61,8 +62,33 @@ def say_twiml(text: str) -> str:
     return f'<Response><Say language="{escape(s.voice_language)}">{escape(text)}</Say></Response>'
 
 
+def to_e164(raw: str) -> str:
+    """A number as people type it, in the form Twilio dials: "0300 123 4567" -> "+923001234567" (the studio's
+    country, PHONE_COUNTRY_CODE), "+44 20 7946 0000" and "0044 20 7946 0000" -> "+442079460000"."""
+    text = (raw or "").strip()
+    digits = re.sub(r"\D", "", text)
+    if not digits:
+        return ""
+    if text.startswith("+"):
+        return "+" + digits
+    if digits.startswith("00"):
+        return "+" + digits[2:]
+    cc = get_settings().phone_country_code.strip().lstrip("+") or "92"
+    if digits.startswith("0"):
+        return "+" + cc + digits[1:]
+    if digits.startswith(cc) and len(digits) > 10:
+        return "+" + digits
+    return "+" + cc + digits
+
+
+def sms_enabled() -> bool:
+    s = get_settings()
+    return s.voice_enabled and bool(s.twilio_phone_number)
+
+
 def send_sms(to: str, body: str) -> bool:
     s = get_settings()
+    to = to_e164(to)
     if not (s.voice_enabled and s.twilio_phone_number and to):
         return False
     return _post("Messages", {"To": to, "From": s.twilio_phone_number, "Body": body[:1500]}) is not None
@@ -71,6 +97,7 @@ def send_sms(to: str, body: str) -> bool:
 def place_call(to: str, twiml: str, status_url: str | None = None) -> str | None:
     """Ring a phone and play TwiML. Returns the call id. With status_url, Twilio reports when it is answered and ends."""
     s = get_settings()
+    to = to_e164(to)
     if not (s.voice_enabled and s.twilio_phone_number and to):
         return None
     data = {"To": to, "From": s.twilio_phone_number, "Twiml": twiml}

@@ -26,6 +26,8 @@ export const DEFAULT_SITE = {
   hours: DESIGN_HOURS,
   tz: 'Asia/Karachi',
   tzLabel: 'PKT',
+  owner: 'Amina',
+  email: 'hello@deepwork.example.com',
 };
 
 const WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
@@ -100,17 +102,21 @@ export function hoursText(hours, tzLabel) {
   return text + (tzLabel ? ' ' + tzLabel : '');
 }
 
-/** The studio's weekday (0 = Monday) and "HH:MM" right now, in its own time zone. */
+/** The studio's date ("YYYY-MM-DD"), weekday (0 = Monday) and "HH:MM" right now, in its own time zone. */
 export function studioNow(tz, ms = Date.now()) {
   try {
-    const parts = new Intl.DateTimeFormat('en-GB', { timeZone: tz || 'Asia/Karachi', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
-      .formatToParts(new Date(ms));
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz || 'Asia/Karachi', weekday: 'short', year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(new Date(ms));
     const get = (t) => (parts.find((p) => p.type === t) || {}).value;
     const wd = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].indexOf(get('weekday'));
-    return { wd: wd < 0 ? 0 : wd, hhmm: get('hour') + ':' + get('minute') };
+    if (wd < 0) throw new Error('weekday');
+    return { date: get('year') + '-' + get('month') + '-' + get('day'), wd, hhmm: get('hour') + ':' + get('minute') };
   } catch {
     const d = new Date(ms + 5 * 3600 * 1000); // Pakistan time, if the browser cannot do time zones
-    return { wd: (d.getUTCDay() + 6) % 7, hhmm: String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0') };
+    const iso = d.toISOString();
+    return { date: iso.slice(0, 10), wd: (d.getUTCDay() + 6) % 7, hhmm: iso.slice(11, 16) };
   }
 }
 
@@ -143,6 +149,8 @@ export function normalizeSite(data) {
     hours: cleanHours(d.hours),
     tz: str(d.tz, DEFAULT_SITE.tz),
     tzLabel: str(d.tzLabel, DEFAULT_SITE.tzLabel),
+    owner: str(d.owner, DEFAULT_SITE.owner),
+    email: str(d.email, DEFAULT_SITE.email),
   };
 }
 
@@ -172,5 +180,9 @@ export function siteVals(site) {
     // opening hours from the dashboard's Settings
     siteReplyLine: hours ? 'People reply ' + hours + '.' : 'Fin answers calls at any hour.',
     siteReplyDays: openDays.length ? 'Replies ' + dayList(openDays) : 'Replies by email',
+    // who the forms say will reply or call (the studio owner's first name)
+    siteOwner: s.owner || 'Amina',
+    siteEmail: s.email || DEFAULT_SITE.email,
+    siteMailto: 'mailto:' + (s.email || DEFAULT_SITE.email),
   };
 }

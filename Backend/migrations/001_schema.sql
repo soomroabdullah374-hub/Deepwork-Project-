@@ -169,6 +169,8 @@ CREATE TABLE IF NOT EXISTS callbacks (
   demo             boolean NOT NULL DEFAULT false
 );
 CREATE UNIQUE INDEX IF NOT EXISTS callbacks_slot_booked_uq ON callbacks (slot_at) WHERE status = 'booked';
+-- When the caller was texted that the call is coming (an hour before).
+ALTER TABLE callbacks ADD COLUMN IF NOT EXISTS reminded_at timestamptz;
 
 -- What Fin knows: documents and the questions it could not answer.
 CREATE TABLE IF NOT EXISTS knowledge_docs (

@@ -13,7 +13,7 @@ from .config import get_settings
 from .routers import actions, auth, public, screens, voice, webhooks
 from .security import hash_password
 from .services import email as mail
-from .services import fin_voice, visits
+from .services import callbacks, fin_voice, visits
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("deepwork")
@@ -32,12 +32,13 @@ def ensure_owner() -> None:
 
 
 async def email_worker() -> None:
-    """Every 30 seconds: send queued emails. Every 10 minutes: close calls whose connection dropped. Daily: forget
-    website visits older than 400 days."""
+    """Every 30 seconds: send queued emails and text callers whose call back is an hour away. Every 10 minutes: close
+    calls whose connection dropped. Daily: forget website visits older than 400 days."""
     n = 0
     while True:
         try:
             await asyncio.to_thread(mail.send_pending)
+            await asyncio.to_thread(callbacks.send_reminders)
             if n % 20 == 0:
                 await asyncio.to_thread(fin_voice.close_stale_calls)
             if n % 2880 == 0:   # once a day

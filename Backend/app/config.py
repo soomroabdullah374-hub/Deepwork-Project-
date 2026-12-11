@@ -38,12 +38,14 @@ class Settings(BaseSettings):
     resend_webhook_secret: str = ""
     email_from: str = "DeepWork <orders@deepwork.example>"
     owner_email: str = "owner@deepwork.example"
+    contact_email: str = "hello@deepwork.example.com"   # the address the website shows to customers
 
     # Phone (Twilio Voice with ConversationRelay)
     twilio_account_sid: str = ""
     twilio_auth_token: str = ""
     twilio_phone_number: str = ""           # the number customers call, e.g. +922100000000 (also sends texts)
     owner_phone: str = ""                   # where Fin transfers calls and alerts go, e.g. +923001234567
+    phone_country_code: str = "92"          # for numbers typed without one, e.g. 0300 1234567 -> +92 300 1234567
     voice_tts_provider: str = "ElevenLabs"
     voice_name: str = ""                    # empty: the provider's default voice
     voice_warm: str = ""                    # optional voice for each style on the Agent screen; empty: VOICE_NAME
