@@ -17,7 +17,7 @@ from fastapi import WebSocket
 from .. import db
 from ..config import get_settings
 from ..timefmt import MONTHS, WEEKDAYS, at_local, local, mmss, now, today_local
-from . import assistant, callbacks, knowledge, orders, settings_store
+from . import agent_setup, assistant, callbacks, knowledge, orders, settings_store
 from . import email as mail
 
 log = logging.getLogger("deepwork.voice")
@@ -27,9 +27,10 @@ log = logging.getLogger("deepwork.voice")
 VOICE_RULES = """You are Fin, the phone assistant of DeepWork, a small studio in Karachi, Pakistan, that builds websites, apps, AI tools and data dashboards, edits video, animates and designs brands. You are on a phone call. Everything you write is spoken aloud by a text-to-speech voice.
 
 How you speak
-- One or two short sentences per reply, in plain words. No lists, markdown, emoji or symbols: say "nine hundred dollars" and "fifty percent".
+{style}
+- Plain words only. No lists, markdown, emoji or symbols: say "nine hundred dollars" and "fifty percent".
 - Read order numbers slowly, letter by letter and digit by digit, like "D W, two zero two six, zero zero four two".
-- Ask one question at a time. Be warm, calm and quick.
+- Ask one question at a time.
 
 What you can do
 - Answer questions about services, prices, delivery times and policies, using only the price list and the knowledge base below. If the answer is not there, say you are not sure, call note_unanswered, and offer a person or a call back. Never guess prices, dates, discounts or policies.
@@ -176,7 +177,7 @@ def _price_list(services: list[dict]) -> str:
 def build_system(agent: dict) -> str:
     docs = knowledge.live_docs()
     kb = "\n\n".join(f'<document title="{d["title"]}">\n{d["body"].strip()}\n</document>' for d in docs)
-    return (VOICE_RULES.format(rules=_rules_text(agent), hours=_hours_text())
+    return (VOICE_RULES.format(style=agent_setup.style_text(agent), rules=_rules_text(agent), hours=_hours_text())
             + f"\n<price_list>\n{_price_list(assistant.catalogue())}\n</price_list>\n\n<knowledge_base>\n{kb}\n</knowledge_base>")
 
 

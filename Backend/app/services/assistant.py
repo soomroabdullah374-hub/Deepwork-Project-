@@ -90,6 +90,29 @@ def gate(answer: dict, question: str, before: str = "") -> dict:
 NUMBERS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 8: "eight", 9: "nine", 10: "ten"}
 
 
+def hours_sentence() -> str:
+    """The opening hours from Settings in one sentence: days with the same hours are grouped."""
+    days = settings_store.business_days()
+    names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    groups: list[list] = []
+    for i, (on, opens, closes) in enumerate(days):
+        key = (on, opens, closes) if on else (0, "", "")
+        if groups and groups[-1][0] == key:
+            groups[-1][2] = i
+        else:
+            groups.append([key, i, i])
+    open_parts, closed = [], []
+    for (on, opens, closes), a, b in groups:
+        span = names[a] if a == b else f"{names[a]} to {names[b]}" if b > a + 1 else f"{names[a]} and {names[b]}"
+        (open_parts if on else closed).append(f"{span} {opens} to {closes}" if on else span)
+    if not open_parts:
+        return "The studio has no opening hours set right now, but you can leave a message any time."
+    text = "We're open " + (", ".join(open_parts[:-1]) + " and " + open_parts[-1] if len(open_parts) > 1 else open_parts[0]) + ", Pakistan time."
+    if closed:
+        text += " We're closed on " + " and ".join(closed) + "."
+    return text
+
+
 def rules_answer(q: str) -> dict:
     """The design's own answers, in the design's order, with prices and delivery times from the catalogue."""
     t = q.lower()
@@ -140,6 +163,8 @@ def rules_answer(q: str) -> dict:
         return {"text": f"For social media, a pack of five short reels is {price('VID-001')}. Longer YouTube edits are {price('VID-002')} per finished minute." + paused("VID-001", "VID-002"), "card": card("VID-001"), "src": "Price list", "chips": ["What about podcasts?", "How long does it take?"]}
     if has(r"\blogo|\bbrand|\bdesign"):
         return {"text": f"The Logo and Brand Kit is {price('GFX-001')} and takes about {span('GFX-001')}. You get three logo ideas to choose from." + paused("GFX-001"), "card": card("GFX-001"), "src": "Price list", "chips": ["Social media templates?", "Start this project"]}
+    if has(r"\bopen\b|\bopening\b|\bhours\b|\bclosed?\b|\bsundays?\b|\bsaturdays?\b"):
+        return {"text": hours_sentence() + " Fin answers the phone and this chat at any time.", "src": "Company profile", "chips": ["Book a call back", "Talk to a person"]}
     if has(r"how long|\btime\b|\bwhen\b|\bfast|\bdeliver|\brush\b"):
         return {"text": f"Most projects take 5 to 21 working days after the 50% advance. A landing page is about {days('WEB-001')} days, an online store about {days('WEB-003')}. Rush delivery is about 40% faster for 25% more.", "src": "Services FAQ", "chips": ["How do I pay?", "Talk to a person"]}
     if has(r"\bpay|\badvance\b|\bbank\b|\bdeposit"):

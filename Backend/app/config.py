@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     owner_phone: str = ""                   # where Fin transfers calls and alerts go, e.g. +923001234567
     voice_tts_provider: str = "ElevenLabs"
     voice_name: str = ""                    # empty: the provider's default voice
+    voice_warm: str = ""                    # optional voice for each style on the Agent screen; empty: VOICE_NAME
+    voice_bright: str = ""
+    voice_calm: str = ""
     voice_language: str = "en-US"
     record_calls: bool = True               # keep a recording of each call Fin answers (the greeting must say so)
 

@@ -12,7 +12,7 @@ from .. import db
 from ..config import get_settings
 from ..deps import current_user, owner_only
 from ..security import make_invite_token
-from ..services import assistant, docs_import, knowledge, orders, phone, settings_store
+from ..services import agent_setup, assistant, docs_import, knowledge, orders, phone, settings_store
 from ..services import email as mail
 from ..timefmt import day_month, hhmm, now
 
@@ -499,15 +499,40 @@ def update_service(code: str, body: ServicePatch, user: dict = Depends(owner_onl
 
 class AgentIn(BaseModel):
     rules: dict[str, float] = Field(default_factory=dict)       # rule code -> new value
-    voice: str = Field(default="Warm", max_length=40)
+    voice: Literal["Warm", "Bright", "Calm"] = "Warm"
     greeting: str = Field(min_length=10, max_length=600)
-    langs: list[str] = Field(default_factory=lambda: ["English"], max_length=5)
-    speed: int = Field(default=100, ge=50, le=150)
+    langs: list[Literal["English", "Urdu", "Sindhi"]] = Field(default_factory=lambda: ["English"], min_length=1, max_length=3)
+    traits: list[int] = Field(default_factory=lambda: [2, 1, 1], min_length=3, max_length=3)  # formal..casual, brief..detailed, sells
+    speed: int = Field(default=100, ge=80, le=120)              # percent of normal speaking speed
     publish: bool = False
+
+    @field_validator("traits")
+    @classmethod
+    def _traits(cls, v: list[int]) -> list[int]:
+        if any(x < 0 or x > 4 for x in v):
+            raise ValueError("Each personality slider goes from 0 to 4.")
+        return v
+
+
+def _agent_changes(old: dict, cfg: dict, rule_changes: list[str]) -> str:
+    out = list(rule_changes)
+    if old.get("greeting") != cfg["greeting"]:
+        out.append("new greeting")
+    if old.get("voice", "Warm") != cfg["voice"]:
+        out.append(f"{cfg['voice'].lower()} voice")
+    if int(old.get("speed") or 100) != cfg["speed"]:
+        out.append(f"speed {cfg['speed'] / 100:.2f}x")
+    if agent_setup.traits(old) != cfg["traits"]:
+        out.append("personality")
+    if agent_setup.langs(old) != cfg["langs"]:
+        out.append("speaks " + ", ".join(cfg["langs"]))
+    text = ", ".join(out) or "Settings saved again"
+    return text[:1].upper() + text[1:]
 
 
 @router.put("/agent")
 def save_agent(body: AgentIn, user: dict = Depends(current_user)):
+    """Save the Agent screen as a draft, or (owner only) run the 26 test calls and put a new version live if they pass."""
     if body.publish and user["role"] != "Owner":
         raise HTTPException(403, "Only the owner can put a new version live. Save it as a draft instead.")
     a = settings_store.get("agent")
@@ -518,23 +543,25 @@ def save_agent(body: AgentIn, user: dict = Depends(current_user)):
             v = min(r["max"], max(r["min"], body.rules[r["code"]]))
             v = round(v, 2) if isinstance(r["step"], float) and r["step"] < 1 else int(round(v))
             if v != r["value"]:
-                changed.append(f"{r['code']} {r['value']} to {v}")
+                show = (lambda x: f"${x:,}") if r["code"] == "E8" else (lambda x: f"{x}")
+                changed.append(f"{r['code']} {show(r['value'])} to {show(v)}")
                 r["value"] = v
-    cfg = {"rules": rules, "voice": body.voice, "greeting": body.greeting.strip(), "langs": body.langs, "speed": body.speed}
-    if body.publish:
-        if a.get("greeting") != cfg["greeting"]:
-            changed.append("new greeting")
-        if a.get("voice") != cfg["voice"]:
-            changed.append(f"voice {cfg['voice']}")
-        a.update(cfg)
-        a["version"] = int(a.get("version", 1)) + 1
-        a["version_history"] = ([[a["version"], day_month(now()), user["name"], ", ".join(changed) or "Settings saved"]]
-                                + a.get("version_history", []))[:20]
-        a.pop("draft", None)
-    else:
+    cfg = {"rules": rules, "voice": body.voice, "greeting": body.greeting.strip(), "langs": list(dict.fromkeys(body.langs)),
+           "traits": body.traits, "speed": body.speed}
+    if not body.publish:
         a["draft"] = cfg | {"by": user["name"], "at": now().isoformat()}
+        settings_store.put("agent", a, user["name"])
+        return {"ok": True, "version": a.get("version", 1), "draft": True}
+    tests = agent_setup.run_checks(cfg)
+    if not all(t[1] for t in tests):
+        return {"ok": False, "version": a.get("version", 1), "tests": tests}
+    note = _agent_changes(a, cfg, changed)
+    a.update(cfg)
+    a["version"] = int(a.get("version", 1)) + 1
+    a["version_history"] = ([[a["version"], now().isoformat(), user["name"], note]] + a.get("version_history", []))[:20]
+    a.pop("draft", None)
     settings_store.put("agent", a, user["name"])
-    return {"version": a["version"], "draft": not body.publish}
+    return {"ok": True, "version": a["version"], "draft": False, "tests": tests}
 
 
 class PauseIn(BaseModel):

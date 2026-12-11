@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from .. import db
 from ..config import get_settings
 from ..deps import current_user
-from ..services import knowledge, settings_store
+from ..services import agent_setup, knowledge, settings_store
 from ..services.orders import money
 from ..timefmt import (MONTHS, ago_label, tz, day_month, day_offset, days_ago_list, hhmm, hours_since, local, local_midnight,
                        mmss, now, today_local, when_label)
@@ -67,7 +67,8 @@ def nav_data(user: dict) -> dict:
     pace = round(used_min / t.day * (nxt - t.replace(day=1)).days) if t.day else used_min
     limit = int(biz.get("minutes_limit") or 1000)
     fin = {"paused": paused, "until": paused_until if paused else None, "forever": bool(paused and paused_until.startswith("9999")),
-           "version": agent.get("version", 1), "live": r["live"]}
+           "version": agent.get("version", 1), "live": r["live"],
+           "line": bool(get_settings().voice_enabled and get_settings().twilio_phone_number)}  # set up to take real calls
     minutes = {"used": used_min, "limit": limit, "alert": int(biz.get("minutes_alert") or round(limit * 0.8)),
                "renews": f"{nxt.day} {MONTHS[nxt.month - 1]}", "renews_long": f"{nxt.day} {nxt.strftime('%B')}", "pace": pace}
     reply = top["stats"][3][1]
@@ -894,18 +895,27 @@ def catalogue_screen(user: dict = Depends(current_user)):
 @router.get("/agent")
 def agent_screen(user: dict = Depends(current_user)):
     a = settings_store.get("agent")
-    R = [[r["code"], r["title"], r["desc"], r["value"], r["min"], r["max"], r["step"], r["unit"], r.get("n", 0)] for r in a.get("rules", [])]
+    R = [[r["code"], r["title"], r["desc"], r["value"], r["min"], r["max"], r["step"], r["unit"], 0] for r in a.get("rules", [])]
     with db.tx() as c:
         fired = {r["rule"]: r["n"] for r in c.execute(
-            "SELECT rule, count(*) AS n FROM escalations WHERE created_at > now() - interval '7 days' GROUP BY rule")}
-        calls = c.execute("""SELECT count(*) AS n, count(*) FILTER (WHERE outcome = 'Hung up early') AS early,
-                                    count(*) FILTER (WHERE order_number IS NOT NULL) AS orders,
-                                    count(*) FILTER (WHERE duration_sec > 30) AS asked
-                             FROM calls WHERE started_at > now() - interval '7 days'""").fetchone()
+            "SELECT rule, count(*) AS n FROM escalations WHERE created_at > now() - interval '14 days' GROUP BY rule")}
+        calls = c.execute("""SELECT transcript, order_number, outcome, duration_sec FROM calls
+                             WHERE started_at > now() - interval '14 days' AND status = 'ended'""").fetchall()
+        quote = {r["code"]: [r["price_label"], r["days"], r["availability"]] for r in c.execute(
+            "SELECT code, price_label, days, availability FROM services WHERE code IN ('WEB-001', 'WEB-002', 'MOR-002')")}
     for r in R:
         r[8] = fired.get(r[0], 0)
+    hist = [[h[0], h[3], f"{h[2]}, {agent_setup.when_long(h[1])}"] for h in a.get("version_history", []) if len(h) >= 4]
+    d = a.get("draft")
+    draft = None
+    if d:
+        draft = {"voice": d.get("voice"), "greeting": d.get("greeting"), "speed": d.get("speed"), "traits": d.get("traits"),
+                 "langs": d.get("langs"), "rules": {r["code"]: r["value"] for r in d.get("rules", [])}, "by": d.get("by")}
+    status, tone = agent_setup.line_status()
     return {"R": R, "voice": a.get("voice", "Warm"), "greeting": a.get("greeting", ""), "version": a.get("version", 1),
-            "history": a.get("version_history", []), "week": calls, "nav": nav_data(user)}
+            "speed": int(a.get("speed") or 100), "traits": agent_setup.traits(a), "langs": agent_setup.langs(a), "draft": draft,
+            "history": hist, "funnel": agent_setup.funnel(calls)["steps"], "calls": len(calls), "handed": sum(fired.values()),
+            "quote": quote, "status": status, "tone": tone, "nav": nav_data(user)}
 
 
 @router.get("/website")

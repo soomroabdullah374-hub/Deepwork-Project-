@@ -65,6 +65,7 @@ class Component extends DCLogic {
             countStyle: 'min-width:22px;height:20px;padding:0 7px;border-radius:999px;font-size:11px;font-weight:700;line-height:20px;text-align:center;box-sizing:border-box;' + (CNT[kind] || 'background:rgba(250,249,245,.1);color:#FAF9F5') }; }) };
     });
     const on = fin;
+    const noLine = on && F.line === false; // switched on, but no phone line is set up yet
     const busy = Math.min(C.live || 0, 5);
     const back = F.until && !F.forever ? new Date(F.until).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : '';
     const n0 = (v) => Number(v || 0).toLocaleString('en-US');
@@ -88,10 +89,10 @@ class Component extends DCLogic {
       minNote: (M.renews ? 'Renews ' + M.renews + ' · ' : '') + 'on pace for ' + n0(M.pace),
       q: s.q, setQ: (e) => this.setState({ q: e.target.value }),
       groups, none: !!q && shown === 0,
-      statusCard: 'display:flex;flex-direction:column;gap:10px;padding:12px;border-radius:16px;border:1px solid ' + (on ? 'rgba(154,176,125,.25)' : 'rgba(232,194,106,.3)') + ';background:' + (on ? 'rgba(154,176,125,.08)' : 'rgba(232,194,106,.08)') + ';transition:background-color .3s,border-color .3s',
-      statusDot: 'width:9px;height:9px;flex:0 0 9px;border-radius:50%;background:' + (on ? '#9AB07D;animation:snPulseG 1.8s ease-out infinite' : '#E8C26A'),
-      statusTitle: on ? 'Fin is online' : 'Fin is paused',
-      statusSub: on ? busy + ' of 5 lines busy, version ' + (F.version || 1) : back ? 'Back at ' + back + ', calls go to voicemail' : 'New calls go to voicemail',
+      statusCard: 'display:flex;flex-direction:column;gap:10px;padding:12px;border-radius:16px;border:1px solid ' + (on && !noLine ? 'rgba(154,176,125,.25)' : 'rgba(232,194,106,.3)') + ';background:' + (on && !noLine ? 'rgba(154,176,125,.08)' : 'rgba(232,194,106,.08)') + ';transition:background-color .3s,border-color .3s',
+      statusDot: 'width:9px;height:9px;flex:0 0 9px;border-radius:50%;background:' + (on && !noLine ? '#9AB07D;animation:snPulseG 1.8s ease-out infinite' : '#E8C26A'),
+      statusTitle: !on ? 'Fin is paused' : noLine ? 'No phone line' : 'Fin is online',
+      statusSub: noLine ? 'Add the Twilio details to take calls' : on ? busy + ' of 5 lines busy, version ' + (F.version || 1) : back ? 'Back at ' + back + ', calls go to voicemail' : 'New calls go to voicemail',
       onStr: String(on), toggleFin,
       swTrack: 'position:relative;width:38px;height:22px;flex:0 0 38px;border:0;border-radius:999px;cursor:pointer;padding:0;transition:background-color .25s;background:' + (on ? '#9AB07D' : '#4A4945'),
       swKnob: 'position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#FAF9F5;transform:translateX(' + (on ? 16 : 0) + 'px)',

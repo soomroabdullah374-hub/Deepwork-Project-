@@ -21,7 +21,7 @@ from fastapi.responses import Response
 
 from .. import db
 from ..config import get_settings
-from ..services import fin_voice, phone, settings_store
+from ..services import agent_setup, fin_voice, phone, settings_store
 from ..services import email as mail
 from ..timefmt import hhmm, now
 
@@ -110,7 +110,7 @@ async def incoming(request: Request):
 
     ref = await asyncio.to_thread(_insert)
     after = escape(phone.public_url("/api/voice/after", {"ref": ref}))
-    voice = agent.get("voice_id") or s.voice_name
+    voice = agent_setup.voice_string(agent, s)  # the style and speaking speed chosen on the Agent screen
     voice_attr = f' voice="{escape(voice)}"' if voice else ""
     record = ""
     if s.record_calls:

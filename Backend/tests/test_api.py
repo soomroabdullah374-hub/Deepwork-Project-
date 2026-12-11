@@ -257,3 +257,68 @@ def test_model_answers_without_a_matching_passage_are_handed_over(client, settin
     assert r["text"] == assistant.HANDOVER
     r = client.post("/api/public/assistant", json={"message": "Do you do revisions?"}).json()
     assert r["text"] == "Yes, we build Flutter apps."  # a good match: the model's answer stands
+
+
+def test_agent_drafts_and_test_calls(client, auth):
+    from app.services import settings_store
+    saved = settings_store.get("agent")
+    form = {"greeting": "Thanks for calling DeepWork. I'm Fin, an automated assistant, and this call may be recorded.",
+            "voice": "Calm", "speed": 90, "traits": [1, 3, 0], "langs": ["English", "Urdu"], "rules": {"E8": 6000}}
+    staff = _staff(client)
+    try:
+        r = client.put("/api/agent", json=form, headers=staff)  # anyone can save a draft
+        assert r.status_code == 200 and r.json()["draft"] is True
+        assert client.put("/api/agent", json=form | {"publish": True}, headers=staff).status_code == 403
+        d = client.get("/api/screens/agent", headers=auth).json()
+        assert d["draft"]["voice"] == "Calm" and d["draft"]["rules"]["E8"] == 6000 and d["version"] == saved["version"]
+        assert client.put("/api/agent", json=form | {"traits": [5, 1, 1]}, headers=auth).status_code == 422
+        # a greeting that does not say the call is recorded fails its test call and nothing goes live
+        r = client.put("/api/agent", json=form | {"greeting": "Hello, this is Fin, an automated assistant.", "publish": True}, headers=auth).json()
+        assert r["ok"] is False and len(r["tests"]) == 26
+        assert [t[0] for t in r["tests"] if not t[1]] == ["The greeting says the call is recorded"]
+        assert settings_store.get("agent")["version"] == saved["version"]
+        r = client.put("/api/agent", json=form | {"publish": True}, headers=auth).json()
+        assert r["ok"] is True and all(t[1] for t in r["tests"]) and r["version"] == saved["version"] + 1
+        d = client.get("/api/screens/agent", headers=auth).json()
+        assert d["draft"] is None and d["voice"] == "Calm" and d["traits"] == [1, 3, 0]
+        assert d["history"][0][1].startswith("E8 $5,000 to $6,000, new greeting, calm voice, speed 0.90x, personality")
+        assert d["history"][0][2].endswith("Just now")
+    finally:
+        settings_store.put("agent", saved, "test")
+
+
+def test_fin_speaks_as_the_agent_screen_says(client, settings):
+    from app.services import agent_setup, fin_voice, settings_store
+    agent = settings_store.get("agent") | {"voice": "Bright", "speed": 110, "traits": [4, 0, 4], "langs": ["English", "Urdu"]}
+    assert agent_setup.voice_string(agent, settings) == "UgBBYS2sOqTuMpoF3BR0-1.10_0.35_0.75"
+    settings.voice_name = "21m00Tcm4TlvDq8ikWAM-v4"
+    assert agent_setup.voice_string(agent, settings) == "21m00Tcm4TlvDq8ikWAM-v4-1.00_0.35_0.75"  # v4 has no speed control
+    settings.voice_tts_provider, settings.voice_name = "Google", "en-US-Journey-O"
+    assert agent_setup.voice_string(agent, settings) == "en-US-Journey-O"
+    system = fin_voice.build_system(agent)
+    assert "Be casual and chatty" in system and "Answer in as few words as possible" in system
+    assert "Reply in the language the caller uses" in system and "Suggest extras that fit" in system
+
+
+def test_call_funnel_steps():
+    from app.services import agent_setup
+    order = {"order_number": "DW-1", "outcome": "Order taken", "duration_sec": 200, "transcript": [
+        ["00:00", "a", "Hello"], ["00:06", "u", "I need a website"], ["00:20", "a", "A Business Website is $900."],
+        ["01:10", "a", "Can I take your name?"], ["02:30", "a", "The total is $900. Shall I place it?"],
+        ["02:50", "t", "confirm_order(...)", "DW-1"]]}
+    assert agent_setup.call_steps(order) == (5, [0, 6, 20, 70, 150, 170])
+    early = {"order_number": None, "outcome": "Hung up early", "duration_sec": 3, "transcript": [["00:00", "a", "Hello"]]}
+    asked = {"order_number": None, "outcome": "Question answered", "duration_sec": 40,
+             "transcript": [["00:00", "a", "Hello"], ["00:05", "u", "Are you open on Sunday?"]]}
+    steps = agent_setup.funnel([order, early, asked])["steps"]
+    assert [s[1] for s in steps] == [3, 2, 1, 1, 1, 1]
+    assert steps[0][2] == 5 and steps[1][2] == 24  # average seconds in each step: (6 + 3 + 5) / 3 and (14 + 35) / 2
+    assert steps[0][3] == "1 caller hung up during the greeting, mostly within 5 seconds."
+    assert steps[5][3] == "1 call ended with a confirmed order."
+
+
+def test_opening_hours_come_from_settings():
+    from app.services import assistant
+    a = assistant.rules_or_kb("Are you open on Sunday?")
+    assert a["text"].startswith("We're open Monday to Friday 09:00 to 18:00 and Saturday 10:00 to 15:00") and "closed on Sunday" in a["text"]
+    assert "working days" in assistant.rules_or_kb("How long does a website take?")["text"]
