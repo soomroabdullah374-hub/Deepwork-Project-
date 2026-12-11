@@ -11,7 +11,7 @@ from ..config import get_settings
 from ..deps import chat_limit, forms_limit, lookup_limit, visit_limit
 from ..services import assistant, callbacks, orders, settings_store, visits
 from ..services import email as mail
-from ..timefmt import day_month, mmss, now, WEEKDAYS, MONTHS
+from ..timefmt import day_month, mmss, now, tz, WEEKDAYS, MONTHS
 
 router = APIRouter(prefix="/api/public", tags=["website"])
 
@@ -200,7 +200,12 @@ def site_settings(response: Response):
     w = settings_store.get("website")
     live = db.one_row("SELECT count(*) AS n FROM calls WHERE status = 'live'")["n"]
     response.headers["Cache-Control"] = "public, max-age=10"
-    return {k: w.get(k) for k in ("hl", "sub", "phone", "tg", "bannerText")} | {"live_calls": live, "answering": fin_answering()}
+    # Opening hours from the dashboard's Settings (Monday..Sunday: [open?, opens, closes]) in the studio's time zone,
+    # so the footer, the About page and the contact page say when people reply.
+    zone = get_settings().timezone
+    return {k: w.get(k) for k in ("hl", "sub", "phone", "tg", "bannerText")} | {
+        "live_calls": live, "answering": fin_answering(),
+        "hours": settings_store.business_days(), "tz": zone, "tzLabel": now().astimezone(tz()).tzname() or zone}
 
 
 STATS_DAYS = 14

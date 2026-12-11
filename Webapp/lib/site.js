@@ -7,6 +7,13 @@
 export const SEED_SUB =
   'We build software, AI, data tools, films, animation and brands. Our phone assistant, Fin, takes your order while you talk.';
 
+/** Monday..Sunday: [open?, opens, closes]. The design's own hours, shown until the API answers. */
+export const DESIGN_HOURS = [
+  [1, '09:00', '18:00'], [1, '09:00', '18:00'], [1, '09:00', '18:00'], [1, '09:00', '18:00'],
+  [1, '09:00', '18:00'], [1, '09:00', '18:00'], [0, '09:00', '18:00'],
+];
+export const DAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+
 /** Used until the API answers (or when it cannot be reached): the design's own texts, no live line. */
 export const DEFAULT_SITE = {
   hl: 'Ring once. Your project is on our desk before you hang up.',
@@ -16,6 +23,9 @@ export const DEFAULT_SITE = {
   bannerText: '',
   live_calls: 0,
   answering: false,
+  hours: DESIGN_HOURS,
+  tz: 'Asia/Karachi',
+  tzLabel: 'PKT',
 };
 
 const WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
@@ -32,6 +42,84 @@ export function liveLine(live, answering) {
 export function telHref(phone) {
   const digits = String(phone || '').replace(/[^\d+]/g, '').replace(/(?!^)\+/g, '');
   return 'tel:' + (digits || '+922100000000');
+}
+
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** Seven well-formed days, or the design's hours. */
+export function cleanHours(h) {
+  if (!Array.isArray(h) || h.length !== 7) return DESIGN_HOURS;
+  return h.map((d, i) => (Array.isArray(d) && HHMM.test(d[1]) && HHMM.test(d[2]) ? [d[0] ? 1 : 0, d[1], d[2]] : DESIGN_HOURS[i]));
+}
+
+/** "09:00" -> "9:00" (the design writes hours this way). */
+export const clock = (t) => String(t).replace(/^0(\d)/, '$1');
+
+/** "09:00" -> "9", "18:00" -> "6", "09:30" -> "9:30": the contact page's short week view. */
+export function shortClock(t) {
+  const [h, m] = String(t).split(':');
+  const h12 = Number(h) % 12 || 12;
+  return m === '00' ? String(h12) : h12 + ':' + m;
+}
+
+const listAnd = (parts) =>
+  parts.length <= 1 ? parts[0] || '' : parts.slice(0, -1).join(', ') + ' and ' + parts[parts.length - 1];
+
+/** Day numbers (0 = Monday) -> "Monday to Friday", "Monday, Wednesday and Friday", "Saturday and Sunday". */
+export function dayList(days) {
+  if (days.length === 7) return 'every day';
+  const runs = [];
+  days.forEach((i) => {
+    const last = runs[runs.length - 1];
+    if (last && last[1] === i - 1) last[1] = i;
+    else runs.push([i, i]);
+  });
+  const parts = [];
+  runs.forEach(([a, b]) => {
+    if (b - a >= 2) parts.push(DAY_NAMES[a] + ' to ' + DAY_NAMES[b]);
+    else for (let i = a; i <= b; i++) parts.push(DAY_NAMES[i]);
+  });
+  return listAnd(parts);
+}
+
+/** "Monday to Saturday, 9:00 to 18:00 PKT", or "Monday to Friday, 9:00 to 18:00, and Saturday, 10:00 to 15:00 PKT".
+ *  Empty when no day is open. */
+export function hoursText(hours, tzLabel) {
+  const groups = [];
+  cleanHours(hours).forEach(([on, o, c], i) => {
+    if (!on) return;
+    let g = groups.find((x) => x.o === o && x.c === c);
+    if (!g) groups.push((g = { o, c, days: [] }));
+    g.days.push(i);
+  });
+  if (!groups.length) return '';
+  const parts = groups.map((g) => dayList(g.days) + ', ' + clock(g.o) + ' to ' + clock(g.c));
+  const text = parts.length === 1 ? parts[0]
+    : parts.length === 2 ? parts[0] + ', and ' + parts[1]
+    : parts.slice(0, -1).join('; ') + '; and ' + parts[parts.length - 1];
+  return text + (tzLabel ? ' ' + tzLabel : '');
+}
+
+/** The studio's weekday (0 = Monday) and "HH:MM" right now, in its own time zone. */
+export function studioNow(tz, ms = Date.now()) {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', { timeZone: tz || 'Asia/Karachi', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+      .formatToParts(new Date(ms));
+    const get = (t) => (parts.find((p) => p.type === t) || {}).value;
+    const wd = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].indexOf(get('weekday'));
+    return { wd: wd < 0 ? 0 : wd, hhmm: get('hour') + ':' + get('minute') };
+  } catch {
+    const d = new Date(ms + 5 * 3600 * 1000); // Pakistan time, if the browser cannot do time zones
+    return { wd: (d.getUTCDay() + 6) % 7, hhmm: String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0') };
+  }
+}
+
+/** Is the studio open now, and until when? */
+export function studioOpen(site, ms = Date.now()) {
+  const s = site || DEFAULT_SITE;
+  const { wd, hhmm } = studioNow(s.tz, ms);
+  const [on, o, c] = cleanHours(s.hours)[wd];
+  return { wd, open: !!on && o <= hhmm && hhmm < c, closes: clock(c) };
 }
 
 /** Merge what the API sent over the defaults, ignoring anything missing or of the wrong type. */
@@ -52,6 +140,9 @@ export function normalizeSite(data) {
     bannerText: typeof d.bannerText === 'string' ? d.bannerText.trim() : '',
     live_calls: Number(d.live_calls) || 0,
     answering: d.answering === true,
+    hours: cleanHours(d.hours),
+    tz: str(d.tz, DEFAULT_SITE.tz),
+    tzLabel: str(d.tzLabel, DEFAULT_SITE.tzLabel),
   };
 }
 
@@ -63,6 +154,8 @@ export function siteVals(site) {
   const s = site || DEFAULT_SITE;
   const line = liveLine(s.live_calls, s.answering);
   const calls = Math.max(0, Math.floor(Number(s.live_calls) || 0));
+  const hours = hoursText(s.hours, s.tzLabel);
+  const openDays = cleanHours(s.hours).map((d, i) => (d[0] ? i : -1)).filter((i) => i >= 0);
   return {
     sitePhone: s.phone,
     siteTel: telHref(s.phone),
@@ -76,5 +169,8 @@ export function siteVals(site) {
     siteLiveShort: calls > 0 ? line || '' : 'Fin is answering now',
     siteWork: s.tg.work,
     siteEst: s.tg.est,
+    // opening hours from the dashboard's Settings
+    siteReplyLine: hours ? 'People reply ' + hours + '.' : 'Fin answers calls at any hour.',
+    siteReplyDays: openDays.length ? 'Replies ' + dayList(openDays) : 'Replies by email',
   };
 }

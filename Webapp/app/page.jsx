@@ -21,7 +21,7 @@ export default async function HomePage() {
         <Main stats={stats} />
       </div>
       <div className="dw-only-mobile">
-        <MobileHome />
+        <MobileHome stats={stats} />
       </div>
     </>
   );
