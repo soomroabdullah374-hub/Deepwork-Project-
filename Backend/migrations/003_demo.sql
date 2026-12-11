@@ -120,3 +120,24 @@ INSERT INTO chat_messages (session_id, role, content, source, created_at)
 SELECT s.id, 'user', (ARRAY['How much is a landing page?', 'What does a logo cost?', 'How much for an online store?', 'What is the price of a chatbot?', 'How long does a website take?', 'Can you deliver in one week?', 'Do you offer rush delivery?', 'When can you start?', 'Do you build mobile apps?', 'Do you make videos for Instagram?', 'Do you offer SEO?', 'Do you edit podcasts?', 'How do I pay?', 'Do I need to pay an advance?', 'Can I pay by bank transfer?', 'Do you give refunds?', 'How many revisions do I get?', 'Can I change the design later?', 'Do you sign NDAs?', 'Who owns the code after delivery?', 'Do you host websites?', 'Where is your office?', 'Can I talk to a person?', 'Do you build Flutter apps?'])[1 + (s.n * 7) % 24], 'rules', s.created_at
 FROM (SELECT id, created_at, row_number() OVER (ORDER BY created_at) AS n FROM chat_sessions WHERE demo) s
 WHERE NOT EXISTS (SELECT 1 FROM chat_messages m WHERE m.session_id = s.id);
+-- Website visits for the Visitors panel on the Website screen: 214 people today, two a minute in the last
+-- half hour and 8 still on the site when this file runs. Page numbers match the design (Home 214 visits, 9 calls, 72%...).
+INSERT INTO site_visits (view_id, visitor_id, page, path, depth, calls, started_at, last_seen_at, demo)
+SELECT 'demo-' || p.k || '-' || g, 'demo-' || v.n, p.page, p.path, p.depth + (g * 37) % 21 - 10, (g < p.calls)::int,
+       LEAST(now(), v.t + p.after),
+       CASE WHEN v.n < 8 THEN now() ELSE GREATEST(LEAST(now(), v.t + p.after),
+                                               LEAST(now() - interval '2 minutes', v.t + p.after + (20 + g * 53 % 120) * interval '1 second')) END,
+       true
+FROM (VALUES ('h', 'Home', '/', 214, 9, 72, 1, 0, interval '0 seconds'),
+             ('s', 'Services', '/services', 96, 4, 58, 2, 0, interval '60 seconds'),
+             ('p', 'Pricing', '/pricing', 81, 6, 81, 3, 1, interval '120 seconds'),
+             ('w', 'Work', '/work', 44, 1, 46, 5, 2, interval '150 seconds'),
+             ('c', 'Contact', '/contact', 29, 3, 90, 7, 3, interval '200 seconds')) AS p(k, page, path, n, calls, depth, step, off, after)
+CROSS JOIN LATERAL generate_series(0, p.n - 1) AS g
+CROSS JOIN LATERAL (SELECT (g * p.step + p.off) % 214 AS n) AS vn
+CROSS JOIN LATERAL (
+  SELECT vn.n, CASE WHEN vn.n < 60 THEN now() - vn.n * interval '30 seconds'
+                    ELSE now() - interval '30 minutes' - ((vn.n - 60) / 154.0)::float8
+                         * GREATEST(interval '0 seconds', now() - (date_trunc('day', now() AT TIME ZONE 'Asia/Karachi') AT TIME ZONE 'Asia/Karachi') - interval '31 minutes')
+               END AS t) AS v
+WHERE NOT EXISTS (SELECT 1 FROM site_visits WHERE demo);

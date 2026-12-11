@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from .. import db
 from ..config import get_settings
 from ..deps import current_user
-from ..services import agent_setup, knowledge, settings_store
+from ..services import agent_setup, knowledge, settings_store, visits
 from ..services.orders import money
 from ..timefmt import (MONTHS, ago_label, tz, day_month, day_offset, days_ago_list, hhmm, hours_since, local, local_midnight,
                        mmss, now, today_local, when_label)
@@ -925,12 +925,13 @@ def website_screen(user: dict = Depends(current_user)):
     for h in w.get("history", []):
         if len(h) >= 3:
             try:
-                hist.append([h[0], f"{day_month(local(datetime.fromisoformat(h[2])))}, {h[1]}"])
+                hist.append([h[0], f"{ago_label(datetime.fromisoformat(h[2]))}, {h[1]}"])   # 'Just now, Amina Khan'
             except ValueError:
                 hist.append([h[0], h[1]])
         else:
             hist.append(list(h[:2]))
-    return {"LIVE": {k: w.get(k) for k in ("hl", "sub", "phone", "tg", "bannerText")}, "hist": hist, "nav": nav_data(user)}
+    return {"LIVE": {k: w.get(k) for k in ("hl", "sub", "phone", "tg", "bannerText")}, "hist": hist[:4], "visitors": visits.stats(),
+            "nav": nav_data(user)}
 
 
 @router.get("/settings")

@@ -28,9 +28,8 @@ def owner_only(user: dict = Depends(current_user)) -> dict:
 
 
 def client_ip(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for", "")
-    if fwd:
-        return fwd.split(",")[0].strip()
+    # X-Forwarded-For is only believed from a proxy uvicorn trusts (FORWARDED_ALLOW_IPS); uvicorn then puts the
+    # visitor's address here. Reading the header directly would let anyone pick a new address for each request.
     return request.client.host if request.client else "unknown"
 
 
@@ -61,3 +60,4 @@ forms_limit = RateLimiter(limit=8, window=60)
 chat_limit = RateLimiter(limit=20, window=60)
 lookup_limit = RateLimiter(limit=30, window=60)
 login_limit = RateLimiter(limit=10, window=60)
+visit_limit = RateLimiter(limit=120, window=60)   # page views and the 30-second "still here" reports

@@ -322,3 +322,32 @@ def test_opening_hours_come_from_settings():
     a = assistant.rules_or_kb("Are you open on Sunday?")
     assert a["text"].startswith("We're open Monday to Friday 09:00 to 18:00 and Saturday 10:00 to 15:00") and "closed on Sunday" in a["text"]
     assert "working days" in assistant.rules_or_kb("How long does a website take?")["text"]
+
+
+def test_website_visits_are_counted(client, auth):
+    from app.services import visits
+    assert visits.page_name("/services/landing-page") == "Services" and visits.page_name("/pricing/") == "Pricing"
+    assert visits.page_name("/states") is None and visits.page_name("/wp-admin") is None
+    before = client.get("/api/screens/website", headers=auth).json()["visitors"]
+
+    def send(body, ua="Mozilla/5.0"):
+        return client.post("/api/public/visit", content=body, headers={"Content-Type": "text/plain", "User-Agent": ua})
+
+    assert send('{"view":"t-view-00001","visitor":"t-visitor-001","path":"/work","depth":30}').status_code == 204
+    # the same page view again: depth only grows, and a tap on the phone number counts
+    assert send('{"view":"t-view-00001","visitor":"t-visitor-001","path":"/work","depth":10,"call":true}').status_code == 204
+    # another visitor id can not change it; bots and made-up paths are not counted
+    send('{"view":"t-view-00001","visitor":"t-visitor-999","path":"/work","depth":100,"call":true}')
+    send('{"view":"t-view-00002","visitor":"t-visitor-002","path":"/work","depth":50}', ua="Googlebot/2.1")
+    send('{"view":"t-view-00003","visitor":"t-visitor-003","path":"/wp-login.php","depth":50}')
+    assert send("not json").status_code == 422
+    assert send('{"view":"x","visitor":"t-visitor-001","path":"/"}').status_code == 422
+
+    after = client.get("/api/screens/website", headers=auth).json()["visitors"]
+    work0, work1 = ({p[0]: p for p in v["pages"]}["Work"] for v in (before, after))
+    assert (work1[1] - work0[1], work1[2] - work0[2]) == (1, 1), (work0, work1)
+    assert after["now"] == before["now"] + 1 and after["today"] == before["today"] + 1
+    assert len(after["bars"]) == 30 and after["bars"][-1] >= 1 and len(after["pages"]) == 5
+    from app import db
+    rows = db.all_rows("SELECT view_id, depth, calls FROM site_visits WHERE view_id LIKE 't-view-%' ORDER BY view_id")
+    assert [(r["view_id"], r["depth"], r["calls"]) for r in rows] == [("t-view-00001", 30, 1)]

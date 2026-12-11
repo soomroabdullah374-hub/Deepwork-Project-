@@ -242,6 +242,23 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 );
 CREATE INDEX IF NOT EXISTS chat_messages_session_idx ON chat_messages (session_id, id);
 
+-- Website visits: one row per page view, updated by the page while it stays open. No cookies:
+-- the browser keeps a random visitor id, and nothing here says who the visitor is.
+CREATE TABLE IF NOT EXISTS site_visits (
+  id               bigserial PRIMARY KEY,
+  view_id          text NOT NULL UNIQUE,                 -- made by the browser for each page view
+  visitor_id       text NOT NULL,                        -- random, kept in the browser
+  page             text NOT NULL,                        -- Home, Services, Pricing, ...
+  path             text NOT NULL,
+  depth            smallint NOT NULL DEFAULT 0,          -- how much of the page they saw, 0 to 100
+  calls            smallint NOT NULL DEFAULT 0,          -- taps on the phone number from this page
+  started_at       timestamptz NOT NULL DEFAULT now(),
+  last_seen_at     timestamptz NOT NULL DEFAULT now(),
+  demo             boolean NOT NULL DEFAULT false
+);
+CREATE INDEX IF NOT EXISTS site_visits_seen_idx ON site_visits (last_seen_at);
+CREATE INDEX IF NOT EXISTS site_visits_started_idx ON site_visits (started_at);
+
 -- Columns added after the first release (safe to run again).
 ALTER TABLE users ADD COLUMN IF NOT EXISTS notes_read_at timestamptz;
 ALTER TABLE calls ADD COLUMN IF NOT EXISTS analysis jsonb NOT NULL DEFAULT '{}'::jsonb;

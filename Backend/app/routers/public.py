@@ -2,12 +2,13 @@
 import re
 from datetime import date
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, EmailStr, Field
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel, EmailStr, Field, ValidationError
 
 from .. import db
-from ..deps import chat_limit, forms_limit, lookup_limit
-from ..services import assistant, callbacks, orders, settings_store
+from ..deps import chat_limit, forms_limit, lookup_limit, visit_limit
+from ..services import assistant, callbacks, orders, settings_store, visits
 from ..services import email as mail
 from ..timefmt import day_month, WEEKDAYS, MONTHS
 
@@ -184,3 +185,27 @@ def site_settings():
     w = settings_store.get("website")
     live = db.one_row("SELECT count(*) AS n FROM calls WHERE status = 'live'")["n"]
     return {k: w.get(k) for k in ("hl", "sub", "phone", "tg", "bannerText")} | {"live_calls": live}
+
+
+class VisitIn(BaseModel):
+    view: str = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
+    visitor: str = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
+    path: str = Field(min_length=1, max_length=300)
+    depth: int = Field(default=0, ge=0, le=100)
+    call: bool = False
+
+
+@router.post("/visit", status_code=204, dependencies=[Depends(visit_limit)])
+async def visit(request: Request):
+    """A page view from the website (see services/visits.py). The body is JSON sent as plain text, which lets the
+    browser send the last report while the page closes."""
+    raw = await request.body()
+    if len(raw) > 2000:
+        raise HTTPException(413, "Too large.")
+    try:
+        body = VisitIn.model_validate_json(raw)
+    except ValidationError:
+        raise HTTPException(422, "That is not a page view.")
+    await run_in_threadpool(visits.record, body.view, body.visitor, body.path, body.depth, body.call,
+                            request.headers.get("user-agent", ""))
+    return Response(status_code=204)
