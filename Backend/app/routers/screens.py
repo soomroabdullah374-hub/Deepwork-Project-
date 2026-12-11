@@ -856,22 +856,37 @@ def knowledge_screen(user: dict = Depends(current_user)):
 def catalogue_screen(user: dict = Depends(current_user)):
     with db.tx() as c:
         rows = c.execute("SELECT * FROM services ORDER BY sort, id").fetchall()
-        counts = Counter()
-        for it in c.execute("""SELECT i.name FROM order_items i JOIN orders o ON o.id = i.order_id
-                               WHERE o.created_at > now() - interval '30 days' AND o.status <> 'Cancelled'"""):
-            counts[it["name"].lower()] += 1
-    C = []
+        items = c.execute("""SELECT i.name, i.price_cents, o.created_at, o.status FROM order_items i JOIN orders o ON o.id = i.order_id
+                             WHERE o.created_at > now() - interval '90 days'""").fetchall()
+    short = lambda name: re.sub(r"\s*\(.*\)$", "", name).strip().lower()  # "Short-form Reel Pack (5)" -> "short-form reel pack"
+    by_name = {}
     for s in rows:
-        short = re.sub(r"\s*\(.*\)$", "", s["name"]).lower()
-        n = counts.get(s["name"].lower(), 0) + (counts.get(short, 0) if short != s["name"].lower() else 0)
-        C.append([s["code"], s["name"], s["area"], s["price_label"], s["days"] or 0, s["availability"], n, s["id"]])
+        by_name.setdefault(s["name"].lower(), s)
+        by_name.setdefault(short(s["name"]), s)
+    t14, t30 = now() - timedelta(days=14), now() - timedelta(days=30)
+    quoted, ordered, earned = Counter(), Counter(), Counter()
+    for it in items:
+        s = by_name.get(it["name"].lower()) or by_name.get(short(it["name"]))
+        if not s:
+            continue
+        if it["created_at"] >= t14:
+            quoted[s["code"]] += 1  # priced for someone in an order, even if it was cancelled later
+        if it["status"] != "Cancelled":
+            ordered[s["code"]] += 1
+            if it["created_at"] >= t30:
+                earned[s["area"]] += it["price_cents"] or 0
+    # [code, name, area, price, days, availability, quoted in 14 days, id, orders a month over the last 90 days]
+    C = [[s["code"], s["name"], s["area"], s["price_label"], s["days"] or 0, s["availability"], quoted[s["code"]], s["id"],
+          round(ordered[s["code"]] / 3, 1)] for s in rows]
+    areas = list(dict.fromkeys(s["area"] for s in rows))
+    E = sorted(([a, round(earned[a] / 100)] for a in areas), key=lambda x: -x[1])
     log = []
     for text, at, by in (settings_store.get("catalogue").get("log") or [])[:20]:
         try:
             log.append([text, f"{when_label(datetime.fromisoformat(at))}, {by}"])
         except ValueError:
             log.append([text, by])
-    return {"C": C, "log": log, "nav": nav_data(user)}
+    return {"C": C, "E": E, "earned": round(sum(earned.values()) / 100), "log": log, "nav": nav_data(user)}
 
 
 # ---------------------------------------------------------------- agent, website, settings

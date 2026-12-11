@@ -170,6 +170,24 @@ def test_offline_answers_follow_the_catalogue(client, auth):
     assert "podcast" in assistant.rules_answer("How much is a podcast edit?")["text"]
 
 
+def test_catalogue_prices_are_written_one_way(client, auth):
+    from app.routers.actions import parse_price
+    assert parse_price("1200", "$450") == (120000, "$1,200")
+    assert parse_price("$45.5", "$450") == (4550, "$45.50")
+    assert parse_price("250", "$200 / pack") == (25000, "$250 / pack")  # the unit stays
+    assert parse_price("$60/minute", "$40 / minute") == (6000, "$60 / minute")
+    assert parse_price("quote", "$900") == (None, "Quote")
+    assert client.patch("/api/catalogue/VID-001", json={"price": "about two hundred"}, headers=auth).status_code == 422
+    r = client.patch("/api/catalogue/VID-001", json={"price": "210", "availability": "limited"}, headers=auth)
+    try:
+        assert r.status_code == 200
+        row = next(c for c in client.get("/api/screens/catalogue", headers=auth).json()["C"] if c[0] == "VID-001")
+        assert row[3] == "$210 / pack" and row[5] == "limited"
+        assert client.get("/api/screens/catalogue", headers=auth).json()["log"][0][0].startswith("Short-form Reel Pack")
+    finally:
+        client.patch("/api/catalogue/VID-001", json={"price": "$200", "availability": "available"}, headers=auth)
+
+
 def test_threshold_is_the_owners_and_decides_what_fin_answers(client, auth):
     from app.services import knowledge
     assert client.put("/api/knowledge/threshold", json={"value": 0.5}, headers=_staff(client)).status_code == 403

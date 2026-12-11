@@ -458,10 +458,10 @@ def parse_price(value: str, old_label: str) -> tuple[int | None, str]:
         return None, "Quote"
     m = re.fullmatch(r"\$?\s*([\d,]+(?:\.\d{1,2})?)\s*(?:/\s*([a-z ]+))?", v, re.I)
     if not m:
-        raise HTTPException(422, "Enter a price like $450, $40 /min or Quote.")
+        raise HTTPException(422, "Enter a price like $450, $40 / minute or Quote.")
     amount = float(m.group(1).replace(",", ""))
     unit = (m.group(2) or (old_label.split("/", 1)[1] if "/" in old_label else "")).strip()
-    label = "$" + (f"{amount:,.0f}" if amount == int(amount) else f"{amount:,.2f}") + (f" /{unit}" if unit else "")
+    label = "$" + (f"{amount:,.0f}" if amount == int(amount) else f"{amount:,.2f}") + (f" / {unit}" if unit else "")
     return round(amount * 100), label
 
 
