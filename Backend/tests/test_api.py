@@ -351,3 +351,37 @@ def test_website_visits_are_counted(client, auth):
     from app import db
     rows = db.all_rows("SELECT view_id, depth, calls FROM site_visits WHERE view_id LIKE 't-view-%' ORDER BY view_id")
     assert [(r["view_id"], r["depth"], r["calls"]) for r in rows] == [("t-view-00001", 30, 1)]
+
+
+def test_what_callers_ask_is_grouped():
+    from app.services import insights
+
+    def said(*lines):
+        return [["00:00", "a", "Hello, this is Fin."]] + [[f"00:0{i + 1}", "u", t] for i, t in enumerate(lines)]
+
+    assert insights.call_questions(said("Hi, how much for a website?", "And how long would it take?")) == [
+        ("How much is a website?", "prices"), ("How long does it take?", "delivery times")]
+    # later turns count only when they are questions: "Bank transfer is fine" is an answer
+    assert insights.call_questions(said("I need someone to edit my podcast.", "Yes.", "Bank transfer is fine.")) == []
+    assert insights.call_questions(said("Hi, I wanted to ask about late order dw-2026-0050.")) == [("Where is my order?", "an existing order")]
+    assert [q for q, _ in insights.call_questions(said("Do you sign NDAs?", "ok", "Can I talk to a real person?"))] == [
+        "Do you sign NDAs?", "Can I talk to a person?"]
+    rows = [{"transcript": said("What does a site cost?")}, {"transcript": said("how much is a website")},
+            {"transcript": said("When are you open on Sunday?")}]
+    assert insights.top_questions(rows, rows[:1]) == [["How much is a website?", 2, 1], ["When are you open?", 1, 1]]
+    assert [insights.share_words(*x) for x in ((2, 3), (1, 2), (10, 10), (0, 5), (1, 4))] == [
+        "about two in three", "about one in two", "almost all", "hardly any", "about one in four"]
+
+
+def test_analytics_numbers_come_from_the_calls(client, auth):
+    R = client.get("/api/screens/analytics", headers=auth).json()["R"]
+    for days in ("7", "14", "30"):
+        r = R[days]
+        assert len(r["calls"]) == len(r["orders"]) == len(r["labels"]) == int(days)
+        assert [k[0] for k in r["kpi"]] == ["Calls", "Orders", "Booked", "Handed to a person", "Typical reply"]
+        assert all(len(k[4]) == int(days) for k in r["kpi"])
+        assert r["F"][0][1] == r["total"] >= r["F"][1][1] >= r["F"][2][1] >= r["F"][3][1]
+        assert len(r["FN"]) == 4 and all(isinstance(t, str) and t for t in r["FN"])
+        assert all(len(q) == 4 for q in r["TQ"]) and r["srcNote"].endswith(".")
+    nda = [q for q in R["30"]["TQ"] if q[0] == "Do you sign NDAs?"]
+    assert nda and nda[0][3] is True  # still an open knowledge gap, so it shows in red

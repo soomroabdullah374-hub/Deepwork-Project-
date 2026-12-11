@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from .. import db
 from ..config import get_settings
 from ..deps import current_user
-from ..services import agent_setup, knowledge, settings_store, visits
+from ..services import agent_setup, insights, knowledge, settings_store, visits
 from ..services.orders import money
 from ..timefmt import (MONTHS, ago_label, tz, day_month, day_offset, days_ago_list, hhmm, hours_since, local, local_midnight,
                        mmss, now, today_local, when_label)
@@ -1220,52 +1220,99 @@ def mobile_screen(user: dict = Depends(current_user)):
             "day": f"{t:%A}", "lines": {"live": n_live, "free": max(0, 5 - n_live)}, "nav": nav_data(user)}
 
 
+def _tone(delta: str, up_is_good: bool = True) -> str:
+    """'g' (green) when a change is good news, 'n' (grey) otherwise."""
+    if delta == "new":
+        return "g"
+    if delta[:1] not in "+−":
+        return "n"
+    return "g" if (delta[:1] == "+") == up_is_good else "n"
+
+
 def _range(c, days: int) -> dict:
     d = _daily(c, days * 2)
     cur = {k: v[days:] for k, v in d.items()}
     prev = {k: v[:days] for k, v in d.items()}
-    start = local_midnight(cur["dates"][0])
-    with_calls = c.execute("""SELECT outcome, duration_sec, order_number, started_at, coalesce((analysis->>'reply_ms')::int, 0) AS reply_ms
-                              FROM calls WHERE started_at >= %s""", (start,)).fetchall()
-    prev_calls = c.execute("SELECT outcome FROM calls WHERE started_at >= %s AND started_at < %s",
-                           (local_midnight(prev["dates"][0]), start)).fetchall()
-    total, ordT = sum(cur["calls"]), sum(cur["orders"])
-    booked = sum(cur["booked"])
-    handed = sum(1 for r in with_calls if r["outcome"] == "Handed to a person")
-    handed_prev = sum(1 for r in prev_calls if r["outcome"] == "Handed to a person")
-    hp = round(handed / total * 100) if total else 0
-    hpp = round(handed_prev / len(prev_calls) * 100) if prev_calls else 0
-    reply = [r["reply_ms"] for r in with_calls if r["reply_ms"]]
-    answered = sum(1 for r in with_calls if not (r["outcome"] == "Hung up early" and r["duration_sec"] < 5))
-    asked = sum(1 for r in with_calls if r["outcome"] in ("Order taken", "Call back booked") or (r["duration_sec"] > 45 and r["outcome"] != "Hung up early"))
-    phone_orders = c.execute("""SELECT o.source, count(DISTINCT o.id) AS n, coalesce(sum(i.price_cents), 0) AS v FROM orders o
-                                LEFT JOIN order_items i ON i.order_id = o.id WHERE o.created_at >= %s AND o.status <> 'Cancelled' GROUP BY o.source""", (start,)).fetchall()
-    src = {r["source"]: r for r in phone_orders}
-    from_calls = sum(1 for r in with_calls if r["order_number"])
-    minutes = sum(r["duration_sec"] for r in with_calls) / 60
-    cost = minutes * float(settings_store.get("business").get("cost_per_minute", 0.12))
-    after = sum(1 for r in with_calls if not (10 <= local(r["started_at"]).hour < 18))
-    qs = c.execute("SELECT content, created_at FROM chat_messages WHERE role = 'user' AND created_at >= %s", (local_midnight(prev["dates"][0]),)).fetchall()
-    top_now, top_prev = Counter(), Counter()
-    for q in qs:
-        key = q["content"].strip().rstrip("?.!").capitalize()[:60]
-        (top_now if q["created_at"] >= start else top_prev)[key] += 1
-    TQ = [[q + "?", n, n - top_prev.get(q, 0)] for q, n in top_now.most_common(6)]
-    lab = [f"{x.day} {MONTHS[x.month - 1]}" for x in cur["dates"]]
-    ph = src.get("Phone")
+    start, start_prev = local_midnight(cur["dates"][0]), local_midnight(prev["dates"][0])
+    rows = c.execute("""SELECT id, outcome, duration_sec, order_number, started_at, transcript, analysis
+                        FROM calls WHERE started_at >= %s ORDER BY started_at""", (start_prev,)).fetchall()
+    now_calls = [r for r in rows if r["started_at"] >= start]
+    old_calls = [r for r in rows if r["started_at"] < start]
+    idx = {x: i for i, x in enumerate(cur["dates"])}
+    per_day = [[] for _ in range(days)]
+    for r in now_calls:
+        i = idx.get(local(r["started_at"]).date())
+        if i is not None:
+            per_day[i].append(r)
+    total, ordT, booked = len(now_calls), sum(cur["orders"]), sum(cur["booked"])
+
+    def handed(rs):
+        return round(sum(1 for r in rs if r["outcome"] == "Handed to a person") / len(rs) * 100) if rs else 0
+
+    def typical(rs):  # the middle value of each call's average reply time
+        v = sorted(x for x in (_reply_secs(r["analysis"] or {}) for r in rs) if x)
+        return v[len(v) // 2] if v else None
+
+    hp, hpp = handed(now_calls), handed(old_calls)
+    d_handed = "steady" if hp == hpp else ("−" if hp < hpp else "+") + f"{abs(hp - hpp)} pts"
+    rep, rep_prev = typical(now_calls), typical(old_calls)
+    reply_days, last = [], rep or 0
+    for x in per_day:
+        t = typical(x)
+        last = t if t is not None else last
+        reply_days.append(round(last, 2))
+    if rep is not None and rep_prev is not None and abs(rep - rep_prev) >= 0.1:
+        d_reply = f"−{rep_prev - rep:.1f} s" if rep < rep_prev else f"+{rep - rep_prev:.1f} s"
+    else:
+        d_reply = "steady"
+    d_calls, d_orders = pct_delta(total, len(old_calls)), pct_delta(ordT, sum(prev["orders"]))
+    d_booked = pct_delta(booked, sum(prev["booked"]))
+    kpi = [["Calls", str(total), d_calls, _tone(d_calls), cur["calls"], "#38668F"],
+           ["Orders", str(ordT), d_orders, _tone(d_orders), cur["orders"], "#B5532F"],
+           ["Booked", f"${booked:,}", d_booked, _tone(d_booked), cur["booked"], "#5A6B44"],
+           ["Handed to a person", f"{hp}%", d_handed, _tone(d_handed, up_is_good=False), [handed(x) for x in per_day], "#C2412D"],
+           ["Typical reply", f"{rep:.1f} s" if rep else "–", d_reply, _tone(d_reply, up_is_good=False), reply_days, "#7A5C0E"]]
+
+    # From call to order
+    answered = [r for r in now_calls if not (r["outcome"] == "Hung up early" and (r["duration_sec"] or 0) < 5)]
+    asked = [r for r in answered if insights.asked_about_service(r)]
+    from_calls = sum(1 for r in asked if r["order_number"])
+    by_fin = sum(1 for r in asked if r["order_number"] and r["outcome"] != "Handed to a person")
+    F = [["Calls", total], ["Fin answered", len(answered)], ["Asked about a service", len(asked)], ["Became an order", from_calls]]
+
+    # Where orders come from
+    src = {r["source"]: r for r in c.execute("""
+        SELECT o.source, count(DISTINCT o.id) AS n, coalesce(sum(i.price_cents), 0) AS v FROM orders o
+          LEFT JOIN order_items i ON i.order_id = o.id
+         WHERE o.created_at >= %s AND o.status <> 'Cancelled' GROUP BY o.source""", (start,)).fetchall()}
+    SR = [[label, src[k]["n"] if k in src else 0, dollars(src[k]["v"]) if k in src else 0, col]
+          for k, label, col in (("Phone", "Phone, through Fin", "#B5532F"), ("Website", "Website form", "#38668F"), ("Email", "Email", "#C99A2E"))]
+    avg = {k: dollars(r["v"]) / r["n"] for k, r in src.items() if r["n"]}
+    if not avg:
+        src_note = "No orders in this period yet."
+    elif len(avg) == 1:
+        k = next(iter(avg))
+        src_note = f"Every order came {({'Phone': 'by phone', 'Website': 'through the website', 'Email': 'by email'})[k]}: ${round(avg[k]):,} each on average."
+    else:
+        k = max(avg, key=avg.get)
+        src_note = f"{({'Phone': 'Phone', 'Website': 'Website', 'Email': 'Email'})[k]} orders are worth the most on average: ${round(avg[k]):,} each."
+
+    # What Fin is worth
+    minutes = sum(r["duration_sec"] or 0 for r in now_calls) / 60
+    cost = round(minutes * float(settings_store.get("business").get("cost_per_minute", 0.12)), 2)
+    phone_booked = dollars(src["Phone"]["v"]) if "Phone" in src else 0
+    bdays = settings_store.business_days()
+    gaps = {r["q"] for r in c.execute("SELECT lower(rtrim(question, '?')) AS q FROM knowledge_gaps WHERE status = 'open'").fetchall()}
     return {
-        "calls": cur["calls"], "orders": cur["orders"], "prev": prev["orders"], "booked": cur["booked"], "labels": lab,
-        "label": f"last {days} days", "total": total, "ordT": ordT, "bookedSum": booked,
-        "d": {"calls": pct_delta(total, sum(prev["calls"])), "orders": pct_delta(ordT, sum(prev["orders"])), "booked": pct_delta(booked, sum(prev["booked"])),
-              "handed": ("−" if hp < hpp else "+" if hp > hpp else "±") + f"{abs(hp - hpp)} pts"},
-        "handed": f"{hp}%", "handedS": cur["esc"], "reply": f"{sum(reply) / len(reply) / 1000:.1f} s" if reply else "—",
-        "replyS": [1] * days,
-        "F": [["Calls", total], ["Fin answered", answered], ["Asked about a service", asked], ["Became an order", from_calls]],
-        "SR": [["Phone, through Fin", ph["n"] if ph else 0, dollars(ph["v"]) if ph else 0, "#B5532F"],
-               ["Website form", src["Website"]["n"] if "Website" in src else 0, dollars(src["Website"]["v"]) if "Website" in src else 0, "#38668F"],
-               ["Email", src["Email"]["n"] if "Email" in src else 0, dollars(src["Email"]["v"]) if "Email" in src else 0, "#C99A2E"]],
-        "phoneBooked": dollars(ph["v"]) if ph else 0, "cost": round(cost, 2), "hours": f"{minutes / 60:.1f} h", "after": after,
-        "phoneAvg": f"${round(dollars(ph['v']) / ph['n']):,}" if ph and ph["n"] else "$0", "TQ": TQ,
+        "calls": cur["calls"], "orders": cur["orders"], "prev": prev["orders"], "booked": cur["booked"],
+        "labels": [f"{x.day} {MONTHS[x.month - 1]}" for x in cur["dates"]], "label": f"last {days} days",
+        "total": total, "ordT": ordT, "bookedSum": booked, "kpi": kpi,
+        "F": F, "FN": insights.funnel_notes(now_calls, answered, asked, by_fin),
+        "SR": SR, "srcNote": src_note,
+        "phoneBooked": phone_booked, "cost": cost, "perCall": f"${cost / total:.2f}" if total else "$0.00",
+        "roi": f"{round(phone_booked / cost):,}×" if cost else "–",
+        "hours": f"{minutes / 60:.1f} h", "after": sum(1 for r in now_calls if r["order_number"] and _after_hours(r["started_at"], bdays)),
+        "TQ": [q + [q[0].lower().rstrip("?") in gaps] for q in insights.top_questions(now_calls, old_calls)],  # red: Fin can not answer it yet
     }
 
 
