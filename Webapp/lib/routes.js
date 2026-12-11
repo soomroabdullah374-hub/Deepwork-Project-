@@ -50,7 +50,7 @@ const PAGES = {
   Contact: ['site', '/contact'],
   Request: ['site', '/start-a-project'],
   TrackOrder: ['site', '/track-order'],
-  Callback: ['site', '/?callback=1'],
+  Callback: ['site', '/callback'],
   States: ['site', '/'],
   DashLogin: ['dashboard', '/login'],
   DashOverview: ['dashboard', '/'],
