@@ -1,4 +1,8 @@
 import './globals.css';
+import SiteProvider from '@/components/site/SiteProvider';
+import NoticeBar from '@/components/site/NoticeBar';
+import VisitTracker from '@/components/site/VisitTracker';
+import { getPublic } from '@/lib/server';
 
 export const metadata = {
   title: 'DeepWork',
@@ -16,7 +20,9 @@ export const viewport = {
 const FONTS =
   'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&display=swap';
 
-export default function RootLayout({ children }) {
+export default async function RootLayout({ children }) {
+  // What the owner published from the dashboard (re-read every 30 seconds); the design's wording if the API is down.
+  const site = await getPublic('/site', 30);
   return (
     <html lang="en">
       <head>
@@ -24,7 +30,13 @@ export default function RootLayout({ children }) {
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="" />
         <link rel="stylesheet" href={FONTS} />
       </head>
-      <body>{children}</body>
+      <body>
+        <SiteProvider initial={site}>
+          <NoticeBar />
+          {children}
+          <VisitTracker />
+        </SiteProvider>
+      </body>
     </html>
   );
 }

@@ -1,16 +1,17 @@
 """Endpoints for the public website: order tracking, the project form, contact messages, call-backs and the chat."""
 import re
-from datetime import date
+from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, EmailStr, Field, ValidationError
 
 from .. import db
+from ..config import get_settings
 from ..deps import chat_limit, forms_limit, lookup_limit, visit_limit
 from ..services import assistant, callbacks, orders, settings_store, visits
 from ..services import email as mail
-from ..timefmt import day_month, WEEKDAYS, MONTHS
+from ..timefmt import day_month, mmss, now, WEEKDAYS, MONTHS
 
 router = APIRouter(prefix="/api/public", tags=["website"])
 
@@ -178,13 +179,73 @@ def public_catalogue():
     return {"services": rows}
 
 
+def fin_answering() -> bool:
+    """Fin picks up calls: the phone line is set up and nobody has paused Fin from the dashboard."""
+    s = get_settings()
+    if not (s.voice_enabled and s.twilio_phone_number):
+        return False
+    until = settings_store.get("agent").get("paused_until")
+    if until:
+        try:
+            return datetime.fromisoformat(until) <= now()
+        except ValueError:
+            return True
+    return True
+
+
 @router.get("/site")
-def site_settings():
-    """Website texts the owner edits in the dashboard (headline, phone number, banners)."""
-    from ..services import settings_store
+def site_settings(response: Response):
+    """Website texts the owner edits in the dashboard (headline, phone number, notice bar, which sections show) and,
+    for the green line above the headline, how many callers are talking to Fin and whether Fin is answering at all."""
     w = settings_store.get("website")
     live = db.one_row("SELECT count(*) AS n FROM calls WHERE status = 'live'")["n"]
-    return {k: w.get(k) for k in ("hl", "sub", "phone", "tg", "bannerText")} | {"live_calls": live}
+    response.headers["Cache-Control"] = "public, max-age=10"
+    return {k: w.get(k) for k in ("hl", "sub", "phone", "tg", "bannerText")} | {"live_calls": live, "answering": fin_answering()}
+
+
+STATS_DAYS = 14
+
+
+def _n(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+@router.get("/phone-stats")
+def phone_stats(response: Response):
+    """"Our phone line, the last two weeks" on the home page, from the real calls and orders. calls is 0 when there
+    is nothing to show yet; the website then leaves the section out rather than show made-up numbers."""
+    since = now() - timedelta(days=STATS_DAYS)
+    with db.tx() as c:
+        calls = c.execute("""SELECT outcome, duration_sec, caller_phone, started_at FROM calls
+                             WHERE status = 'ended' AND started_at >= %s ORDER BY started_at""", (since,)).fetchall()
+        cents = c.execute("""SELECT coalesce(sum(i.price_cents), 0) AS cents FROM order_items i JOIN orders o ON o.id = i.order_id
+                             WHERE o.created_at >= %s AND o.status <> 'Cancelled'""", (since,)).fetchone()["cents"]
+    response.headers["Cache-Control"] = "public, max-age=300"
+    n = len(calls)
+    if not n:
+        return {"days": STATS_DAYS, "calls": 0}
+    count = {o: sum(1 for r in calls if r["outcome"] == o) for o in
+             ("Question answered", "Order taken", "Hung up early", "Call back booked", "Handed to a person")}
+    durs = [r["duration_sec"] for r in calls if r["duration_sec"]]
+    avg = round(sum(durs) / len(durs)) if durs else 0
+    # Callers who hung up early and rang again later in the same two weeks.
+    later: dict[str, datetime] = {}
+    for r in calls:
+        later[r["caller_phone"]] = r["started_at"]
+    hung = [r for r in calls if r["outcome"] == "Hung up early"]
+    back = sum(1 for r in hung if r["caller_phone"] not in ("Unknown", "") and later[r["caller_phone"]] > r["started_at"])
+    rang_back = "" if not back else " Most rang back later." if back * 2 > len(hung) else (
+        " One rang back later." if back == 1 else f" {back} rang back later.")
+    q, o, h, b, p = (count[k] for k in count)
+    outcomes = [
+        ["Questions answered", q, f"Fin answered {_n(q, 'call', 'calls')} straight from the knowledge base, with no order needed."],
+        ["Orders taken", o, f"{_n(o, 'call', 'calls')} ended with an order saved to the dashboard."],
+        ["Hung up early", h, f"{_n(h, 'caller', 'callers')} hung up before the call finished." + rang_back],
+        ["Call back booked", b, f"{_n(b, 'caller', 'callers')} asked a person to ring them back at a set time."],
+        ["Handed to a person", p, f"{_n(p, 'call', 'calls')} went straight to our team."],
+    ]
+    return {"days": STATS_DAYS, "calls": n, "orders": o, "avg_sec": avg, "avg": mmss(avg), "priced_cents": cents,
+            "outcomes": outcomes}
 
 
 class VisitIn(BaseModel):
