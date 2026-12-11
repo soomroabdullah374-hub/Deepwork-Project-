@@ -1,5 +1,6 @@
 """Everything the team changes from the dashboard: orders, escalations, inbox, knowledge, catalogue, agent, website,
-settings, emails and calls. Every endpoint needs a signed-in user; business settings need the owner."""
+settings, emails and calls. Every endpoint needs a signed-in user; business settings need the owner, and a Viewer
+can only look (see deps.no_viewers)."""
 import re
 from datetime import timedelta
 from typing import Literal
@@ -10,13 +11,13 @@ from pydantic import BaseModel, EmailStr, Field, field_validator
 
 from .. import db
 from ..config import get_settings
-from ..deps import current_user, owner_only
+from ..deps import current_user, no_viewers, owner_only
 from ..security import make_invite_token
 from ..services import agent_setup, assistant, docs_import, knowledge, orders, phone, settings_store
 from ..services import email as mail
 from ..timefmt import day_month, hhmm, now
 
-router = APIRouter(prefix="/api", tags=["dashboard actions"])
+router = APIRouter(prefix="/api", tags=["dashboard actions"], dependencies=[Depends(no_viewers)])
 
 
 def num_id(value: str | int, prefix: str = "") -> int:
@@ -618,11 +619,17 @@ def publish_website(body: WebsiteIn, user: dict = Depends(current_user)):
 HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
+class InviteIn(BaseModel):
+    email: EmailStr
+    role: Literal["Staff", "Viewer"] = "Staff"
+
+
 class SettingsIn(BaseModel):
     days: list[list] = Field(min_length=7, max_length=7)           # Monday..Sunday: [open 0/1, "09:00", "18:00"]
     alerts: list[list[int]] = Field(min_length=5, max_length=5)    # 5 kinds x [email, text, phone call]
-    roles: dict[int, Literal["Owner", "Staff"]] = Field(default_factory=dict)  # user id -> role
-    invites: list[EmailStr] = Field(default_factory=list, max_length=50)
+    roles: dict[int, Literal["Owner", "Staff", "Viewer"]] = Field(default_factory=dict)  # user id -> role
+    remove: list[int] = Field(default_factory=list, max_length=50)  # user ids taken off the team
+    invites: list[InviteIn] = Field(default_factory=list, max_length=50)  # the full list: one left out is withdrawn
 
 
 @router.put("/settings")
@@ -638,26 +645,37 @@ def save_settings(body: SettingsIn, tasks: BackgroundTasks, user: dict = Depends
     alerts = [[1 if x else 0 for x in (row + [0, 0, 0])[:3]] for row in body.alerts]
     if not any(alerts[2]):
         raise HTTPException(422, "Escalations need at least one way to reach you.")
+    if user["id"] in body.remove:
+        raise HTTPException(422, "You can't remove yourself from the team.")
     s = get_settings()
     invited = []
     with db.tx() as c:
         for uid, role in body.roles.items():
+            if uid in body.remove:
+                continue
             if uid == user["id"] and role != "Owner":
                 raise HTTPException(422, "You can't remove your own owner role. Make someone else owner first.")
             c.execute("UPDATE users SET role = %s WHERE id = %s", (role, uid))
+        if body.remove:
+            # removed people are signed out at once: every request looks the user up again
+            c.execute("DELETE FROM users WHERE id = ANY(%s)", (body.remove,))
         if not c.execute("SELECT 1 AS x FROM users WHERE role = 'Owner' LIMIT 1").fetchone():
             raise HTTPException(422, "The team needs at least one owner.")
         b = settings_store.get("business", c)
         members = {r["email"].lower() for r in c.execute("SELECT email FROM users")}
         current = {i["email"]: i for i in b.get("invites", []) if isinstance(i, dict)}
-        keep = []
-        for e in dict.fromkeys(str(x).strip().lower() for x in body.invites):
-            if e in members:
+        keep, seen = [], set()
+        for inv in body.invites:
+            e = str(inv.email).strip().lower()
+            if e in members or e in seen:
                 continue
-            if e not in current:
-                link = f"{s.dashboard_url}/login?invite={make_invite_token(e, 'Staff')}"
-                mail.invite_email(c, e, user["name"], link)
-                current[e] = {"email": e, "role": "Staff", "by": user["name"], "at": now().isoformat()}
+            seen.add(e)
+            if e in current:
+                current[e]["role"] = inv.role  # the role is read when the invite is accepted, so a change applies
+            else:
+                link = f"{s.dashboard_url}/login?invite={make_invite_token(e, inv.role)}"
+                mail.invite_email(c, e, user["name"], link, inv.role)
+                current[e] = {"email": e, "role": inv.role, "by": user["name"], "at": now().isoformat()}
                 invited.append(e)
             keep.append(current[e])
         b.update({"days": days, "alerts": alerts, "invites": keep})
@@ -680,10 +698,12 @@ def test_call(user: dict = Depends(owner_only)):
     s = get_settings()
     if not s.phone_alerts_enabled:
         raise HTTPException(409, "Add your Twilio details, the studio number and your own phone number first.")
-    sid = phone.place_call(s.owner_phone, phone.say_twiml("This is a test call from DeepWork. Your phone alerts are working. Goodbye."))
+    sid = phone.place_call(s.owner_phone, phone.test_call_twiml(), status_url=phone.public_url("/api/voice/test-call/status"))
     if not sid:
         raise HTTPException(502, "The test call could not be placed. Check the Twilio details.")
-    return {"ok": True}
+    # the voice webhooks move this on: answered, then verified when 1 is pressed (or failed)
+    settings_store.put("phone_test", {"state": "ringing", "sid": sid, "phone": s.owner_phone, "at": now().isoformat()}, user["name"])
+    return {"ok": True, "state": "ringing"}
 
 
 # ---------------------------------------------------------------- emails

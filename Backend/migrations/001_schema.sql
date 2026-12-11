@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS users (
   id               bigserial PRIMARY KEY,
   email            text NOT NULL UNIQUE,
   name             text NOT NULL,
-  role             text NOT NULL DEFAULT 'Staff' CHECK (role IN ('Owner', 'Staff')),
+  role             text NOT NULL DEFAULT 'Staff' CHECK (role IN ('Owner', 'Staff', 'Viewer')),  -- Viewer: can look, cannot change
   password_hash    text NOT NULL,
   failed_logins    integer NOT NULL DEFAULT 0,
   locked_until     timestamptz,
@@ -266,3 +266,5 @@ ALTER TABLE email_log ADD COLUMN IF NOT EXISTS html text;
 ALTER TABLE email_log ADD COLUMN IF NOT EXISTS delivered_at timestamptz;
 ALTER TABLE email_log ADD COLUMN IF NOT EXISTS failed_at timestamptz;
 ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS demo boolean NOT NULL DEFAULT false;
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
+ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('Owner', 'Staff', 'Viewer'));

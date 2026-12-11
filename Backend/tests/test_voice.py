@@ -264,3 +264,43 @@ def test_call_back_rings_the_owner(client, settings, auth, monkeypatch):
     assert rang == [("+92 302 555 4696", "the caller")]
     hidden = new_call("CA_cb_hidden", phone="Unknown")
     assert client.post(f"/api/calls/{hidden['ref']}/call-back", headers=auth).status_code == 409
+
+
+def test_settings_test_call_passes_when_1_is_pressed(client, auth, monkeypatch, settings):
+    from app.services import phone
+    settings.twilio_account_sid, settings.twilio_auth_token = "ACtest", "token123"
+    settings.twilio_phone_number, settings.owner_phone = "+922100000000", "+923001234567"
+    placed = []
+    monkeypatch.setattr(phone, "place_call", lambda to, twiml, status_url=None: placed.append((to, twiml, status_url)) or f"CA_test_{len(placed)}")
+
+    def hook(path, params):
+        return client.post(path, content=urlencode(params), headers={
+            "X-Twilio-Signature": sign("token123", "https://api.test.example" + path, params), "Content-Type": "application/x-www-form-urlencoded"})
+
+    def test():
+        return client.get("/api/screens/settings", headers=auth).json()["phone"]["test"]
+
+    assert client.post("/api/settings/test-call", headers=auth).json() == {"ok": True, "state": "ringing"}
+    to, twiml, status_url = placed[0]
+    assert to == "+923001234567" and 'numDigits="1"' in twiml and "/api/voice/test-call/key" in twiml
+    assert status_url == "https://api.test.example/api/voice/test-call/status"
+    assert test()["state"] == "ringing"
+    hook("/api/voice/test-call/status", {"CallSid": "CA_someone_else", "CallStatus": "in-progress"})
+    assert test()["state"] == "ringing"
+    hook("/api/voice/test-call/status", {"CallSid": "CA_test_1", "CallStatus": "in-progress"})
+    assert test()["state"] == "answer"
+    r = hook("/api/voice/test-call/key", {"CallSid": "CA_test_1", "Digits": "1"})
+    assert "Hand-overs will ring this phone" in r.text
+    hook("/api/voice/test-call/status", {"CallSid": "CA_test_1", "CallStatus": "completed"})
+    assert test() == {"state": "verified", "when": "just now", "why": ""}
+
+    # a second test nobody answers fails, with the reason
+    client.post("/api/settings/test-call", headers=auth)
+    hook("/api/voice/test-call/status", {"CallSid": "CA_test_2", "CallStatus": "no-answer"})
+    assert test()["state"] == "failed" and test()["why"] == "Nobody answered."
+    # a different hand-over number has not been tested yet
+    settings.owner_phone = "+923009999999"
+    assert test()["state"] == "idle"
+    assert hook("/api/voice/test-call/key", {"CallSid": "CA_test_2", "Digits": "1"}).status_code == 200  # late key: ignored
+    settings.owner_phone = "+923001234567"
+    assert test()["state"] == "failed"

@@ -935,18 +935,39 @@ def website_screen(user: dict = Depends(current_user)):
             "nav": nav_data(user)}
 
 
+TEST_CALL_STALE = 150   # seconds: a test call still ringing after this long did not get through
+
+
+def _phone_test(owner_phone: str) -> dict:
+    """The last Settings test call: idle, ringing, answer (picked up), verified (1 pressed) or failed."""
+    t = settings_store.get("phone_test") or {}
+    if not t.get("at") or t.get("phone") != owner_phone:
+        return {"state": "idle", "when": "", "why": ""}   # never tested, or tested on a number no longer used
+    at = datetime.fromisoformat(t["at"])
+    state, why = t.get("state", "idle"), t.get("why", "")
+    if state in ("ringing", "answer") and (now() - at).total_seconds() > TEST_CALL_STALE:
+        state, why = "failed", "Nobody pressed 1."
+    ago = ago_label(at)
+    when = "on " + ago if ago[0].isdigit() and not ago.endswith("ago") else ago[0].lower() + ago[1:]   # 'just now', 'on 3 Dec'
+    return {"state": state, "when": when, "why": why}
+
+
 @router.get("/settings")
 def settings_screen(user: dict = Depends(current_user)):
     b = settings_store.get("business")
     users = db.all_rows("SELECT id, name, email, role, last_login_at FROM users ORDER BY role = 'Owner' DESC, id")
     team = [{"id": u["id"], "name": u["name"], "email": u["email"], "role": u["role"], "ini": initials(u["name"]),
              "seen": ago_label(u["last_login_at"]) if u["last_login_at"] else "Never signed in"} for u in users]
-    invites = [i["email"] if isinstance(i, dict) else str(i) for i in b.get("invites", [])]
-    base = {"days": b.get("days"), "alerts": b.get("alerts"), "roles": [t["role"] for t in team], "invites": invites}
-    from ..config import get_settings
+    invites = [{"email": i["email"], "role": i.get("role") or "Staff"} if isinstance(i, dict) else {"email": str(i), "role": "Staff"}
+               for i in b.get("invites", [])]
+    base = {"days": b.get("days") or settings_store.DEFAULT_BUSINESS["days"],
+            "alerts": b.get("alerts") or settings_store.DEFAULT_BUSINESS["alerts"],
+            "roles": [t["role"] for t in team], "invites": invites}
     s = get_settings()
     return {"BASE": base, "team": team, "email": {"from": s.email_from, "owner": s.owner_email, "enabled": s.email_enabled},
-            "phone": {"enabled": s.voice_enabled, "owner_phone": s.owner_phone}, "me": user, "nav": nav_data(user)}
+            "phone": {"enabled": s.voice_enabled, "alerts": s.phone_alerts_enabled, "number": s.twilio_phone_number,
+                      "owner_phone": s.owner_phone, "test": _phone_test(s.owner_phone)},
+            "me": user, "nav": nav_data(user)}
 
 
 # ---------------------------------------------------------------- emails

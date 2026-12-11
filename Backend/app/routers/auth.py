@@ -72,7 +72,15 @@ def check_invite(token: str):
     claims = read_invite_token(token)
     if not claims:
         raise HTTPException(400, "This invite link has expired. Ask the owner for a new one.")
-    return {"email": claims["email"], "role": claims["role"]}
+    inv = _open_invite(settings_store.get("business"), claims["email"])
+    if not inv:
+        raise HTTPException(400, "This invite was withdrawn. Ask the owner for a new one.")
+    return {"email": claims["email"], "role": inv.get("role") or claims["role"]}
+
+
+def _open_invite(business: dict, email: str) -> dict | None:
+    """The invite still open for this address, or None once it was withdrawn or used."""
+    return next((i for i in business.get("invites", []) if isinstance(i, dict) and i.get("email") == email), None)
 
 
 @router.post("/invite/accept", dependencies=[Depends(login_limit)])
@@ -84,12 +92,15 @@ def accept_invite(body: AcceptIn):
     with db.tx() as c:
         b = settings_store.get("business", c)
         invites = [i for i in b.get("invites", []) if isinstance(i, dict)]
-        if not any(i["email"] == email for i in invites):
+        inv = _open_invite(b, email)
+        if not inv:
             raise HTTPException(400, "This invite was withdrawn. Ask the owner for a new one.")
+        # the owner can change the role of an open invite, so the stored role wins over the one in the link
+        role = next((r for r in (inv.get("role"), claims.get("role")) if r in ("Staff", "Viewer")), "Staff")
         if c.execute("SELECT 1 AS x FROM users WHERE lower(email) = %s", (email,)).fetchone():
             raise HTTPException(409, "You already have an account. Sign in instead.")
         u = c.execute("""INSERT INTO users (email, name, role, password_hash, last_login_at) VALUES (%s, %s, %s, %s, now())
-                         RETURNING id, email, name, role""", (email, body.name.strip(), claims.get("role", "Staff"),
+                         RETURNING id, email, name, role""", (email, body.name.strip(), role,
                                                               hash_password(body.password))).fetchone()
         b["invites"] = [i for i in invites if i["email"] != email]
         settings_store.put("business", b, body.name.strip(), c)

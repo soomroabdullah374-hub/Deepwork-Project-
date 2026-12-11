@@ -68,13 +68,26 @@ def send_sms(to: str, body: str) -> bool:
     return _post("Messages", {"To": to, "From": s.twilio_phone_number, "Body": body[:1500]}) is not None
 
 
-def place_call(to: str, twiml: str) -> str | None:
-    """Ring a phone and play TwiML. Returns the call id."""
+def place_call(to: str, twiml: str, status_url: str | None = None) -> str | None:
+    """Ring a phone and play TwiML. Returns the call id. With status_url, Twilio reports when it is answered and ends."""
     s = get_settings()
     if not (s.voice_enabled and s.twilio_phone_number and to):
         return None
-    r = _post("Calls", {"To": to, "From": s.twilio_phone_number, "Twiml": twiml})
+    data = {"To": to, "From": s.twilio_phone_number, "Twiml": twiml}
+    if status_url:
+        data |= {"StatusCallback": status_url, "StatusCallbackMethod": "POST", "StatusCallbackEvent": ["answered", "completed"]}
+    r = _post("Calls", data)
     return r.get("sid") if r else None
+
+
+def test_call_twiml() -> str:
+    """Settings > Phone line > Send a test call: the owner presses 1 to show that hand-overs reach them."""
+    s = get_settings()
+    lang, key = escape(s.voice_language), escape(public_url("/api/voice/test-call/key"))
+    ask = "This is a test call from DeepWork. Press 1 to confirm that hand-overs reach you."
+    return (f'<Response><Gather numDigits="1" timeout="8" action="{key}" method="POST"><Say language="{lang}">{escape(ask)}</Say></Gather>'
+            f'<Gather numDigits="1" timeout="6" action="{key}" method="POST"><Say language="{lang}">Press 1 now.</Say></Gather>'
+            f'<Say language="{lang}">No key was pressed. Goodbye.</Say><Hangup/></Response>')
 
 
 def redirect_call(call_sid: str, twiml: str) -> bool:

@@ -7,6 +7,8 @@
   POST /api/voice/voicemail    a voicemail was recorded
   POST /api/voice/recording    the recording of a call Fin answered is ready
   POST /api/voice/status       call status updates for the calls the server placed (alerts, call backs)
+  POST /api/voice/test-call/status   the Settings test call was answered or ended
+  POST /api/voice/test-call/key      the owner pressed a key on the Settings test call
 
 Every POST is checked against the X-Twilio-Signature header. Set PUBLIC_API_URL to the https address Twilio uses.
 """
@@ -342,3 +344,40 @@ async def status(request: Request):
     p = await signed_form(request)
     log.info("outbound call %s: %s", p.get("CallSid", "")[:40], p.get("CallStatus", ""))
     return Response(status_code=204)
+
+
+# ---------------------------------------------------------------- Settings > Phone line > Send a test call
+
+FAILED = {"busy": "The line was busy.", "no-answer": "Nobody answered.", "failed": "The call could not be connected.",
+          "canceled": "The call was cancelled.", "completed": "The call ended before 1 was pressed."}
+
+
+def _move_test(sid: str, to: str, why: str = "", only_from: tuple = ("ringing", "answer")) -> None:
+    """Move the test call on to its next state, if this update is about the test call still in progress."""
+    with db.tx() as c:
+        t = settings_store.get("phone_test", c)
+        if not t or t.get("sid") != sid or t.get("state") not in only_from:
+            return
+        t.update({"state": to, "why": why, "at": now().isoformat()})
+        settings_store.put("phone_test", t, "Phone line", c)
+
+
+@router.post("/test-call/status")
+async def test_call_status(request: Request):
+    p = await signed_form(request)
+    sid, st = p.get("CallSid", ""), p.get("CallStatus", "")
+    if st == "in-progress":
+        await asyncio.to_thread(_move_test, sid, "answer", "", ("ringing",))
+    elif st in FAILED:
+        await asyncio.to_thread(_move_test, sid, "failed", FAILED[st])
+    return Response(status_code=204)
+
+
+@router.post("/test-call/key")
+async def test_call_key(request: Request):
+    p = await signed_form(request)
+    if p.get("Digits") == "1":
+        await asyncio.to_thread(_move_test, p.get("CallSid", ""), "verified")
+        return twiml("<Response>" + _say("Thank you. Hand-overs will ring this phone. Goodbye.") + "<Hangup/></Response>")
+    await asyncio.to_thread(_move_test, p.get("CallSid", ""), "failed", "A key other than 1 was pressed.")
+    return twiml("<Response>" + _say("That was not 1, so the test did not pass. Try again from the dashboard. Goodbye.") + "<Hangup/></Response>")

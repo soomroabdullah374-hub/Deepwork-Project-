@@ -27,6 +27,19 @@ def owner_only(user: dict = Depends(current_user)) -> dict:
     return user
 
 
+# Actions a Viewer may still take: they change nothing that others rely on.
+VIEWER_ACTIONS = {"inbox_read", "test_question", "mark_notifications_read"}
+
+
+def no_viewers(request: Request, user: dict = Depends(current_user)) -> None:
+    """Viewers can open every screen but not change anything."""
+    if user["role"] != "Viewer" or request.method in ("GET", "HEAD"):
+        return
+    endpoint = request.scope.get("endpoint")
+    if getattr(endpoint, "__name__", "") not in VIEWER_ACTIONS:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Viewers can look around but not change anything. Ask the owner for Staff access.")
+
+
 def client_ip(request: Request) -> str:
     # X-Forwarded-For is only believed from a proxy uvicorn trusts (FORWARDED_ALLOW_IPS); uvicorn then puts the
     # visitor's address here. Reading the header directly would let anyone pick a new address for each request.

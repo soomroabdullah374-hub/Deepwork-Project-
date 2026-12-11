@@ -67,3 +67,11 @@ def settings():
     yield s
     for k, v in saved.items():
         setattr(s, k, v)
+
+
+@pytest.fixture(autouse=True)
+def fresh_rate_limits():
+    """Each test starts with empty rate limits: every test request comes from the same address."""
+    from app import deps
+    for limiter in (deps.forms_limit, deps.chat_limit, deps.lookup_limit, deps.login_limit, deps.visit_limit):
+        limiter.hits.clear()

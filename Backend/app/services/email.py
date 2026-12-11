@@ -269,8 +269,10 @@ def reply_email(conn: Connection, to: str, name: str, text: str, by: str) -> Non
           body=text.strip() + ("" if by.split()[0] in text else f"\n{by}, DeepWork"))
 
 
-def invite_email(conn: Connection, to: str, by: str, link: str) -> None:
+def invite_email(conn: Connection, to: str, by: str, link: str, role: str = "Staff") -> None:
+    can = ("where the team handles orders, calls and messages" if role != "Viewer"
+           else "as a Viewer, so you can see orders, calls and messages without changing them")
     queue(conn, kind="Team invite", to=to, ref=None, subject="You're invited to the DeepWork dashboard",
-          body=f"{by} invited you to the DeepWork dashboard, where the team handles orders, calls and messages. "
+          body=f"{by} invited you to the DeepWork dashboard, {can}. "
                "Choose a password with the button below. The link works for 7 days.",
           cta="Set your password", cta_url=link)

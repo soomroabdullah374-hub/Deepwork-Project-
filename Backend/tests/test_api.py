@@ -447,3 +447,74 @@ def test_email_resend_retry_and_what_happened(client, auth, settings, monkeypatc
     assert row(bad) == ("Bounced", "bad@nowhere.example", ["Queued", "Rejected: Invalid `to` field"])
     status, _, events = row(busy)
     assert status == "Retrying" and events[1] == "Attempt 2 of 5 failed: 503: Service unavailable" and events[2] == "Next automatic try"
+
+
+def _member(client, email, role, password="member-pass-123"):
+    """A team member who is signed in: (user id, auth headers)."""
+    from app import db
+    from app.security import hash_password
+    db.run("""INSERT INTO users (email, name, role, password_hash) VALUES (%s, %s, %s, %s)
+              ON CONFLICT (email) DO UPDATE SET role = EXCLUDED.role""",
+           (email, email.split("@")[0].title(), role, hash_password(password)))
+    tok = client.post("/api/auth/login", json={"email": email, "password": password}).json()["token"]
+    return db.one_row("SELECT id FROM users WHERE email = %s", (email,))["id"], {"Authorization": f"Bearer {tok}"}
+
+
+def test_viewers_can_look_but_not_change(client, auth):
+    from app import db
+    uid, viewer = _member(client, "viewer@test.example", "Viewer")
+    try:
+        assert client.get("/api/screens/escalations", headers=viewer).status_code == 200
+        ref = client.get("/api/screens/escalations", headers=auth).json()["E"][0][0]
+        r = client.post(f"/api/escalations/{ref}/take", headers=viewer)
+        assert r.status_code == 403 and r.json()["detail"].startswith("Viewers can look around")
+        assert client.post("/api/me/notifications/read", headers=viewer).status_code == 200  # only their own view
+    finally:
+        db.run("DELETE FROM users WHERE id = %s", (uid,))
+
+
+def test_owner_manages_the_team_from_settings(client, auth):
+    from app import db
+    from app.security import make_invite_token
+    data = client.get("/api/screens/settings", headers=auth).json()
+    base, me = data["BASE"], data["me"]["id"]
+    staff_id, _ = _member(client, "member1@test.example", "Staff")
+    gone_id, gone = _member(client, "member2@test.example", "Staff")
+
+    def put(**k):
+        return client.put("/api/settings", headers=auth,
+                          json=dict({"days": base["days"], "alerts": base["alerts"], "roles": {}, "remove": [], "invites": []}, **k))
+    try:
+        days = [d[:] for d in base["days"]]
+        days[0] = [1, "15:00", "13:00"]
+        assert put(days=days).json()["detail"] == "Closing time must be after opening time."
+        alerts = [a[:] for a in base["alerts"]]
+        alerts[2] = [0, 0, 0]
+        assert put(alerts=alerts).status_code == 422
+        assert put(remove=[me]).json()["detail"] == "You can't remove yourself from the team."
+        assert put(roles={str(me): "Staff"}).status_code == 422
+
+        # a role change, a removal and an invite are saved together
+        r = put(roles={str(staff_id): "Viewer"}, remove=[gone_id], invites=[{"email": "New.Person@test.example", "role": "Viewer"}])
+        assert r.status_code == 200 and r.json()["invited"] == ["new.person@test.example"]
+        assert db.one_row("SELECT role FROM users WHERE id = %s", (staff_id,))["role"] == "Viewer"
+        assert client.get("/api/screens/settings", headers=gone).status_code == 401  # signed out at once
+        assert client.get("/api/screens/settings", headers=auth).json()["BASE"]["invites"] == [{"email": "new.person@test.example", "role": "Viewer"}]
+        sent = db.one_row("SELECT body FROM email_log WHERE kind = 'Team invite' AND to_email = 'new.person@test.example'")
+        assert "as a Viewer" in sent["body"]
+
+        # an open invite's role can still change, and accepting it gives the new role
+        token = make_invite_token("new.person@test.example", "Viewer")
+        assert put(invites=[{"email": "new.person@test.example", "role": "Staff"}]).json()["invited"] == []  # not sent twice
+        assert client.get("/api/auth/invite", params={"token": token}).json()["role"] == "Staff"
+        r = client.post("/api/auth/invite/accept", json={"token": token, "name": "New Person", "password": "new-pass-123"})
+        assert r.status_code == 200 and r.json()["user"]["role"] == "Staff"
+
+        # a withdrawn invite stops working
+        put(invites=[{"email": "late@test.example", "role": "Staff"}])
+        late = make_invite_token("late@test.example", "Staff")
+        put(invites=[])
+        assert client.get("/api/auth/invite", params={"token": late}).json()["detail"].startswith("This invite was withdrawn")
+    finally:
+        db.run("DELETE FROM users WHERE email IN ('member1@test.example', 'member2@test.example', 'new.person@test.example')")
+        put()
