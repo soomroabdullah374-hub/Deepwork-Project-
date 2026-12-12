@@ -226,14 +226,18 @@ def escalation_email(conn: Connection, esc: dict) -> None:
           cta_url=f"{s.dashboard_url}/escalations?id={esc['ref']}")
 
 
-def callback_email(conn: Connection, name: str, number: str, when: str, topic: str, ref: str | None = None) -> None:
-    phone.alert("callback", f"{name} booked a call back for {when}.")
+def callback_email(conn: Connection, name: str, number: str, when: str, topic: str, ref: str | None = None,
+                   was: str | None = None) -> None:
+    """Tell the owner about a call back to make; `was` when the caller moved an earlier booking."""
+    said = f"{name} moved their call back to {when} (was {was})." if was else f"{name} booked a call back for {when}."
+    phone.alert("callback", said)
     if not settings_store.alert_on("callback"):
         return
     s = get_settings()
-    queue(conn, kind="Owner: call back needed", to=s.owner_email, ref=ref, subject=f"Call back needed: {name}",
-          body=f"{name} booked a call back for {when}." + (f" About: {topic}." if topic else ""), cta="Open in inbox",
-          cta_url=s.dashboard_url + "/inbox", rows=[("Phone", number), ("When", when)])
+    queue(conn, kind="Owner: call back needed", to=s.owner_email, ref=ref,
+          subject=f"Call back moved: {name}" if was else f"Call back needed: {name}",
+          body=said + (f" About: {topic}." if topic else ""), cta="Open in inbox",
+          cta_url=s.dashboard_url + "/inbox", rows=[("Phone", number), ("When", when)] + ([("Was", was)] if was else []))
 
 
 def message_email(conn: Connection, name: str, contact: str, topic: str, body: str) -> None:

@@ -332,8 +332,15 @@ def test_callers_get_a_text_the_hour_before_and_can_reply(client, settings, auth
     db.run("INSERT INTO callbacks (name, phone, slot_at, created_at) VALUES ('Late Booker', '0300 555 0102', %s, now())", (soon + timedelta(minutes=1),))
     db.run("INSERT INTO callbacks (name, phone, slot_at, created_at) VALUES ('Next Week', '0300 555 0103', %s, now() - interval '1 day')", (later,))
 
-    assert callbacks.send_reminders() == 1          # only the call within the hour, booked earlier
+    # booked in the chat, which promises a text 15 minutes before: not yet at 50 minutes, then at 15
+    db.run("INSERT INTO callbacks (name, phone, slot_at, created_at, source) VALUES ('Chat Booker', '0300 555 0104', %s, now() - interval '1 day', 'assistant')", (soon + timedelta(minutes=2),))
+    db.run("INSERT INTO callbacks (name, phone, slot_at, created_at, source) VALUES ('Chat Soon', '0300 555 0105', %s, now() - interval '1 hour', 'assistant')",
+           (now() + timedelta(minutes=14),))
+
+    assert callbacks.send_reminders() == 2          # the call within the hour booked earlier, and the chat one in 14 minutes
     assert callbacks.send_reminders() == 0          # and only once
+    assert sorted(d["To"] for _, d in texts) == ["+923005550101", "+923005550105"]
+    texts[:] = [t for t in texts if t[1]["To"] == "+923005550101"]
     (path, data), = texts
     assert path == "Messages" and data["To"] == "+923005550101" and data["From"] == "+922100000000"
     assert "will call you today at" in data["Body"] and "reply to this text" in data["Body"]
@@ -379,3 +386,41 @@ def test_call_back_greeting_without_a_name(client):
     assert r.status_code == 200, r.text
     m = db.one_row("SELECT name, replies FROM inbox_messages WHERE phone = '0300 555 0199'")
     assert m["name"] == "Website visitor" and m["replies"][0].startswith("Hi, thanks for booking a call.")
+
+
+def test_change_the_time_moves_the_booking(client):
+    from datetime import date, timedelta
+    day = date.today() + timedelta(days=2)
+    while day.weekday() >= 5:
+        day += timedelta(days=1)
+    book = lambda **kw: client.post("/api/public/callbacks", json={"phone": "0300 555 0177", "date": day.isoformat(), "topic": "Prices",
+                                                                    "source": "assistant", **kw})
+    first = book(time="10:00")
+    assert first.status_code == 200, first.text
+    one = first.json()
+    assert one["key"] and "moved" not in one
+    # "Change the time": the same booking moves, and its inbox message says so and goes back on the open list
+    db.run("UPDATE inbox_messages SET status = 'done' WHERE phone = '0300 555 0177'")
+    moved = book(time="11:30", replaces=one["id"], key=one["key"])
+    assert moved.status_code == 200, moved.text
+    two = moved.json()
+    assert two["id"] == one["id"] and two["moved"] is True and two["slot"].endswith("11:30")
+    rows = db.all_rows("SELECT status, slot_at FROM callbacks WHERE phone = '0300 555 0177'")
+    assert len(rows) == 1 and rows[0]["status"] == "booked"
+    m = db.one_row("SELECT * FROM inbox_messages WHERE phone = '0300 555 0177'")
+    assert m["status"] == "open" and m["body"].startswith("Moved their call back to ") and "(was " in m["body"]
+    assert m["facts"][-1][0] == "Was" and m["facts"][2] == ["Wants", two["when"]]
+    assert db.one_row("SELECT 1 AS x FROM email_log WHERE subject = 'Call back moved: Website visitor'")
+    # the old time is free again
+    other = client.post("/api/public/callbacks", json={"phone": "0300 555 0178", "date": day.isoformat(), "time": "10:00"})
+    assert other.status_code == 200, other.text
+    # a wrong key, or someone else's booking, books afresh instead
+    third = book(time="13:00", replaces=other.json()["id"], key=one["key"])
+    assert third.status_code == 200 and third.json()["id"] not in (one["id"], other.json()["id"])
+    assert db.one_row("SELECT slot_at FROM callbacks WHERE id = %s", (other.json()["id"],))["slot_at"] is not None
+    # moving onto a taken time is refused, and the booking stays where it was
+    clash = book(time="10:00", replaces=one["id"], key=one["key"])
+    assert clash.status_code == 409
+    assert db.one_row("SELECT count(*) AS n FROM callbacks WHERE id = %s AND status = 'booked'", (one["id"],))["n"] == 1
+    db.run("DELETE FROM callbacks WHERE phone LIKE '0300 555 017%'")
+    db.run("DELETE FROM inbox_messages WHERE phone LIKE '0300 555 017%'")

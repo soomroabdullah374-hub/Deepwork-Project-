@@ -29,7 +29,11 @@ class Component extends DCLogic {
     const s = this.state;
     this.setState({ busy: true, msg: '' });
     try {
-      await api('POST', '/callbacks', { name: s.name.trim(), phone: s.phone.trim(), date, time, source: 'callback' });
+      // after "Pick another time", the earlier booking moves rather than a second one being made
+      const was = this.booked || {};
+      const out = await api('POST', '/callbacks', { name: s.name.trim(), phone: s.phone.trim(), date, time, source: 'callback',
+        replaces: was.id || null, key: was.key || '' });
+      this.booked = { id: out.id, key: out.key };
       if (!this.gone) this.setState({ busy: false, done: true, doneWhen: label });
     } catch (e) {
       if (this.gone) return;

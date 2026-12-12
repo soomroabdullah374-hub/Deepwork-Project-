@@ -157,12 +157,16 @@ class CallbackBooking(BaseModel):
     time: str = Field(pattern=r"^\d\d:\d\d$")
     topic: str = Field(default="", max_length=120)
     source: str = Field(default="website", pattern=r"^(website|assistant|contact|callback)$")
+    # "Change the time": the earlier booking's id and key, from its answer
+    replaces: int | None = None
+    key: str = Field(default="", max_length=64)
 
 
 @router.post("/callbacks", dependencies=[Depends(forms_limit)])
 def book_callback(body: CallbackBooking, tasks: BackgroundTasks):
     try:
-        out = callbacks.book(name=body.name, phone=body.phone, day=body.date, hhmm=body.time, topic=body.topic, source=body.source)
+        out = callbacks.book(name=body.name, phone=body.phone, day=body.date, hhmm=body.time, topic=body.topic, source=body.source,
+                             replaces=body.replaces, key=body.key)
     except callbacks.SlotTaken as e:
         raise HTTPException(409, str(e))
     except callbacks.BadSlot as e:
@@ -225,7 +229,8 @@ def site_settings(response: Response):
     # so the footer, the About page and the contact page say when people reply.
     zone = get_settings().timezone
     return {k: w.get(k) for k in ("hl", "sub", "phone", "tg", "bannerText")} | {
-        "live_calls": live, "answering": fin_answering(), "owner": settings_store.owner_first_name(), "email": get_settings().contact_email,
+        "live_calls": live, "answering": fin_answering(), "owner": settings_store.owner_first_name(),
+        "ownerName": settings_store.owner_name(), "email": get_settings().contact_email,
         "hours": settings_store.business_days(), "tz": zone, "tzLabel": now().astimezone(tz()).tzname() or zone}
 
 

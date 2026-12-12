@@ -27,6 +27,7 @@ export const DEFAULT_SITE = {
   tz: 'Asia/Karachi',
   tzLabel: 'PKT',
   owner: 'Amina',
+  ownerName: 'Amina Khan',
   email: 'hello@deepwork.example.com',
 };
 
@@ -129,6 +130,11 @@ export function studioOpen(site, ms = Date.now()) {
 }
 
 /** Merge what the API sent over the defaults, ignoring anything missing or of the wrong type. */
+/** "Amina Khan" -> "AK" */
+export function initials(name) {
+  return String(name || '').trim().split(/\s+/).slice(0, 2).map((w) => w[0] || '').join('').toUpperCase();
+}
+
 export function normalizeSite(data) {
   const d = data && typeof data === 'object' ? data : {};
   const str = (v, fallback) => (typeof v === 'string' && v.trim() ? v.trim() : fallback);
@@ -150,6 +156,7 @@ export function normalizeSite(data) {
     tz: str(d.tz, DEFAULT_SITE.tz),
     tzLabel: str(d.tzLabel, DEFAULT_SITE.tzLabel),
     owner: str(d.owner, DEFAULT_SITE.owner),
+    ownerName: str(d.ownerName, str(d.owner, DEFAULT_SITE.ownerName)),
     email: str(d.email, DEFAULT_SITE.email),
   };
 }
@@ -182,6 +189,8 @@ export function siteVals(site) {
     siteReplyDays: openDays.length ? 'Replies ' + dayList(openDays) : 'Replies by email',
     // who the forms say will reply or call (the studio owner's first name)
     siteOwner: s.owner || 'Amina',
+    siteOwnerName: s.ownerName || s.owner || 'Amina Khan',
+    siteOwnerIni: initials(s.ownerName || s.owner || 'Amina Khan'),
     siteEmail: s.email || DEFAULT_SITE.email,
     siteMailto: 'mailto:' + (s.email || DEFAULT_SITE.email),
   };
