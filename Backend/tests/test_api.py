@@ -145,6 +145,19 @@ def test_drafted_replies_use_the_owner_name(client):
     assert all(owner in t for t in replies) and not any("Amina" in t for t in replies if owner != "Amina")
 
 
+def test_written_brief_reaches_the_inbox_with_its_own_reference(client):
+    r = client.post("/api/public/contact", json={"name": "Omar Farooq", "topic": "Data", "email": "omar@example.com",
+                                                 "body": "We need a dashboard for our weekly sales.", "source": "brief"})
+    assert r.status_code == 200, r.text
+    from app import db
+    m = db.one_row("SELECT * FROM inbox_messages WHERE email = 'omar@example.com' ORDER BY id DESC LIMIT 1")
+    assert r.json()["ref"].startswith("BR-") and r.json()["ref"].endswith(f"-{m['id']:04d}")
+    assert ["About", "Data"] in m["facts"] and ["Came from", "Written brief"] in m["facts"]
+    contact = client.post("/api/public/contact", json={"name": "Omar Farooq", "body": "Hello again", "email": "omar@example.com"})
+    assert contact.json()["ref"].startswith("MSG-")
+    assert client.post("/api/public/contact", json={"name": "X", "body": "Hello", "email": "x@example.com", "source": "other"}).status_code == 422
+
+
 def test_inbox_puts_call_backs_first_and_remembers_what_was_seen(client, auth):
     d = client.get("/api/screens/inbox", headers=auth).json()
     still_open = [m for m in d["M"] if not m["done"]]

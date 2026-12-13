@@ -129,13 +129,16 @@ class ContactMessage(BaseModel):
     topic: str = Field(default="Something else", max_length=60)
     body: str = Field(min_length=2, max_length=5000)
     email: EmailStr
+    # "contact": the Contact page; "brief": the "Send a written brief" button (QuickBrief)
+    source: str = Field(default="contact", pattern=r"^(contact|brief)$")
 
 
 @router.post("/contact", dependencies=[Depends(forms_limit)])
 def contact(body: ContactMessage, tasks: BackgroundTasks):
     name = body.name.strip()
     found = re.search(r"DW-\d{4}-\d{4}", body.body.upper())
-    facts = [["About", body.topic], ["Came from", "Contact form"]]
+    brief = body.source == "brief"
+    facts = [["About", body.topic], ["Came from", "Written brief" if brief else "Contact form"]]
     if found:
         facts.insert(0, ["Order", found.group(0)])
     first = name.split()[0]
@@ -154,8 +157,8 @@ def contact(body: ContactMessage, tasks: BackgroundTasks):
              found.group(0) if found else None)).fetchone()
         mail.message_email(c, name, str(body.email), body.topic, body.body.strip())
     tasks.add_task(mail.send_pending)
-    # the reference the page shows under "Sent to the team"
-    return {"ok": True, "ref": f"MSG-{local(now()).year}-{row['id']:04d}"}
+    # the reference the page shows under "Sent to the team" (the brief's thank-you shows a BR- reference)
+    return {"ok": True, "ref": f"{'BR' if brief else 'MSG'}-{local(now()).year}-{row['id']:04d}"}
 
 
 @router.get("/callbacks/availability", dependencies=[Depends(lookup_limit)])
