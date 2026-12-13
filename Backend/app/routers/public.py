@@ -9,7 +9,7 @@ from pydantic import BaseModel, EmailStr, Field, ValidationError
 from .. import db
 from ..config import get_settings
 from ..deps import chat_limit, forms_limit, lookup_limit, visit_limit
-from ..services import assistant, callbacks, orders, settings_store, visits
+from ..services import activity, assistant, callbacks, orders, settings_store, visits
 from ..services import email as mail
 from ..timefmt import day_month, local, mmss, now, tz, WEEKDAYS, MONTHS
 
@@ -259,6 +259,15 @@ def site_services() -> list[dict]:
         out.append({"code": r["code"], "price": None if paused else r["price_label"], "cents": None if paused else r["price_cents"],
                     "days": r["days"], "av": r["availability"]})
     return out
+
+
+@router.get("/studio-feed")
+def studio_feed(response: Response):
+    """"Happening now" on the About page: what Fin and the team did in the last three days, from the real calls,
+    orders and call backs, with nothing that names a customer. events is empty when nothing happened lately; the page
+    then leaves the list out rather than show made-up events."""
+    response.headers["Cache-Control"] = "public, max-age=30"
+    return {"events": activity.recent()}
 
 
 STATS_DAYS = 14

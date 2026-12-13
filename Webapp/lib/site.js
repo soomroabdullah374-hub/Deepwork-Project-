@@ -124,6 +124,45 @@ export function studioNow(tz, ms = Date.now()) {
   }
 }
 
+/** "Asia/Karachi" -> "Karachi", "America/New_York" -> "New York": the city the About page's clock names. */
+export function zoneCity(tz) {
+  return String(tz || '').split('/').pop().replace(/_/g, ' ') || 'Karachi';
+}
+
+/** The studio's clock for the About page: hour, minute, second, weekday (0 = Monday) and city, in its own time zone. */
+export function studioClock(tz, ms = Date.now()) {
+  const zone = tz || 'Asia/Karachi';
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: zone, weekday: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    }).formatToParts(new Date(ms));
+    const get = (t) => (parts.find((p) => p.type === t) || {}).value;
+    const wd = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].indexOf(get('weekday'));
+    if (wd < 0) throw new Error('weekday');
+    return { h: Number(get('hour')), mi: Number(get('minute')), se: Number(get('second')), wd, city: zoneCity(zone) };
+  } catch {
+    const d = new Date(ms + 5 * 3600 * 1000); // Pakistan time, if the browser cannot do time zones
+    return { h: d.getUTCHours(), mi: d.getUTCMinutes(), se: d.getUTCSeconds(), wd: (d.getUTCDay() + 6) % 7, city: 'Karachi' };
+  }
+}
+
+/** The About page's line under the clock: "Team in until 18:00", or when people are next in: "Team back at 9:00"
+ * (later today or tomorrow) or "Team back Monday at 9:00". */
+export function teamLine(site, ms = Date.now()) {
+  const s = site || DEFAULT_SITE;
+  const { wd, hhmm } = studioNow(s.tz, ms);
+  const hours = cleanHours(s.hours);
+  const [on, o, c] = hours[wd];
+  if (on && o <= hhmm && hhmm < c) return 'Team in until ' + clock(c);
+  for (let k = 0; k <= 7; k++) {
+    const day = (wd + k) % 7;
+    const [open, opens] = hours[day];
+    if (!open || (k === 0 && hhmm >= opens)) continue;
+    return 'Team back ' + (k <= 1 ? '' : DAY_NAMES[day] + ' ') + 'at ' + clock(opens);
+  }
+  return 'Fin answers calls at any hour';
+}
+
 /** Is the studio open now, and until when? */
 export function studioOpen(site, ms = Date.now()) {
   const s = site || DEFAULT_SITE;

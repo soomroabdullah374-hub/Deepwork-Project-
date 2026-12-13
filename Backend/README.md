@@ -48,6 +48,7 @@ without its price and reads "Paused". The project form prices each choice from t
 | `app/services/assistant.py` | Fin on the website chat |
 | `app/services/email.py` | Email queue, Resend, delivery webhooks and every email the system sends |
 | `app/services/phone.py` | Twilio REST calls: texts, alert calls, ringing the owner, request signatures |
+| `app/services/activity.py` | "Happening now" on the website's About page: recent calls, orders and call backs, without naming customers |
 | `app/services/busy_line.py` | Every line busy: the caller is promised a call back, and Fin rings them when a line comes free |
 | `migrations/` | `001_schema.sql` tables, `002_seed.sql` reference data, `003_demo.sql` sample data |
 
