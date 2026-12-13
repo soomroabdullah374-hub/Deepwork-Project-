@@ -24,6 +24,14 @@ The API works without any outside service keys:
 | `RESEND_API_KEY` | Emails are saved in the log as Queued and go out once a key is added. |
 | `TWILIO_*` | No phone line, no text messages, no call alerts. |
 
+## Prices on the website
+
+The website reads the dashboard's catalogue with the site settings (`GET /api/public/site`, `services`), so a price,
+lead time or availability changed on the Catalogue screen shows on every page within about 30 seconds: the header menu,
+the home page, Pricing, Services, each service page, the project form and the chat. A paused service is published
+without its price and reads "Paused". The project form prices each choice from the lowest catalogue price behind it
+(`PROJECT_TYPES` in `app/routers/public.py`). Until the API answers, the website shows the design's own prices.
+
 ## What is where
 
 | Path | What it does |

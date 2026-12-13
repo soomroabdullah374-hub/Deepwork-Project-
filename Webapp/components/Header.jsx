@@ -4,6 +4,7 @@
 // The logic class below is the design's own component logic; render() is the design's template.
 import React from 'react';
 import { DCLogic, DcLink, DcStyle, dcInterp, dcList, dcStyle } from '../lib/dc';
+import { pricer, CODES } from '../lib/prices';
 import { siteVals } from '../lib/site';
 import { SiteContext } from './site/SiteProvider';
 import Logo from './Logo';
@@ -14,6 +15,7 @@ export const DESIGN_PROPS = {"active":{"editor":"enum","options":["home","servic
 class Component extends DCLogic {
   constructor(p) { super(p); this.state = { hov: -1, mega: false, search: false, mob: false, q: '' }; }
   renderVals() {
+    const PX = pricer(this.context);
     const s = this.state;
     const active = this.props.active ?? 'home';
     const NAV = [['services', 'Services', 'Services.dc.html'], ['work', 'Work', 'Work.dc.html'], ['pricing', 'Pricing', 'Pricing.dc.html'], ['about', 'About', 'About.dc.html'], ['contact', 'Contact', 'Contact.dc.html']];
@@ -21,7 +23,9 @@ class Component extends DCLogic {
     const ai = NAV.findIndex((n) => n[0] === active);
     const pos = (i) => 'translateX(' + (i * (W + G)) + 'px)';
     const showHover = s.hov >= 0 && s.hov !== ai;
-    const G6 = [['Build', '#B5532F', [['Landing page', '$450', 'SvcLandingPage.dc.html'], ['Business website', '$900', 'SvcBusinessWebsite.dc.html'], ['E-commerce store', '$2,400', 'SvcEcommerceStore.dc.html']]], ['AI', '#6A9BCC', [['Website chatbot', '$1,200', 'SvcWebsiteAIChatbot.dc.html'], ['AI voice agent', '$2,800', 'SvcAIVoiceAgentSetup.dc.html'], ['Workflow automation', '$700', 'SvcAIWorkflowAutomation.dc.html']]], ['Data', '#788C5D', [['Business dashboard', '$850', 'SvcBusinessDashboard.dc.html'], ['Predictive model', '$1,500', 'SvcPredictiveModel.dc.html'], ['Analysis report', '$350', 'SvcDataAnalysisReport.dc.html']]], ['Video', '#D97757', [['YouTube edit', '$40 / min', 'SvcYouTubeVideoEdit.dc.html'], ['Reel pack of 5', '$200', 'SvcShortformReelPack.dc.html'], ['Promo video', '$650', 'SvcCorporatePromoVideo.dc.html']]], ['Animation', '#38668F', [['2D explainer', '$150 / min', 'Svc2DExplainerVideo.dc.html'], ['Logo animation', '$150', 'SvcLogoAnimation.dc.html'], ['3D product', '$900', 'Svc3DProductAnimation.dc.html']]], ['Design', '#5A6B44', [['Logo and brand kit', '$300', 'SvcLogoandBrandKit.dc.html'], ['Pitch deck', '$350', 'SvcPitchDeckDesign.dc.html'], ['UI/UX, 8 screens', '$600', 'SvcUIUXDesign.dc.html']]]];
+    const G6_ = [['Build', '#B5532F', [['Landing page', '$450', 'SvcLandingPage.dc.html'], ['Business website', '$900', 'SvcBusinessWebsite.dc.html'], ['E-commerce store', '$2,400', 'SvcEcommerceStore.dc.html']]], ['AI', '#6A9BCC', [['Website chatbot', '$1,200', 'SvcWebsiteAIChatbot.dc.html'], ['AI voice agent', '$2,800', 'SvcAIVoiceAgentSetup.dc.html'], ['Workflow automation', '$700', 'SvcAIWorkflowAutomation.dc.html']]], ['Data', '#788C5D', [['Business dashboard', '$850', 'SvcBusinessDashboard.dc.html'], ['Predictive model', '$1,500', 'SvcPredictiveModel.dc.html'], ['Analysis report', '$350', 'SvcDataAnalysisReport.dc.html']]], ['Video', '#D97757', [['YouTube edit', '$40 / min', 'SvcYouTubeVideoEdit.dc.html'], ['Reel pack of 5', '$200', 'SvcShortformReelPack.dc.html'], ['Promo video', '$650', 'SvcCorporatePromoVideo.dc.html']]], ['Animation', '#38668F', [['2D explainer', '$150 / min', 'Svc2DExplainerVideo.dc.html'], ['Logo animation', '$150', 'SvcLogoAnimation.dc.html'], ['3D product', '$900', 'Svc3DProductAnimation.dc.html']]], ['Design', '#5A6B44', [['Logo and brand kit', '$300', 'SvcLogoandBrandKit.dc.html'], ['Pitch deck', '$350', 'SvcPitchDeckDesign.dc.html'], ['UI/UX, 8 screens', '$600', 'SvcUIUXDesign.dc.html']]]];
+    // each service link priced from the catalogue entry of its page
+    const G6 = G6_.map(([g, c, its]) => [g, c, its.map(([n, pr, f]) => [n, PX.p(PX.code(f), pr), f])]);
     const IDX = [['Page', 'Home', 'Main.dc.html', ''], ['Page', 'Services', 'Services.dc.html', '28'], ['Page', 'Pricing', 'Pricing.dc.html', ''], ['Page', 'Work', 'Work.dc.html', '9 projects'], ['Page', 'About', 'About.dc.html', ''], ['Page', 'Contact', 'Contact.dc.html', ''], ['Page', 'Track an order', 'TrackOrder.dc.html', ''], ['Page', 'Start a project', 'Request.dc.html', '']].concat(G6.flatMap(([g, , its]) => its.map(([n, p, f]) => ['Service', n + ', ' + g, f, p])));
     const q = s.q.trim().toLowerCase();
     const res = (q ? IDX.filter((r) => r[1].toLowerCase().includes(q)) : IDX.slice(0, 8)).slice(0, 9);

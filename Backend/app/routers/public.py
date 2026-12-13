@@ -17,11 +17,22 @@ router = APIRouter(prefix="/api/public", tags=["website"])
 
 ORDER_RE = re.compile(r"^DW-\d{4}-\d{4}$")
 # The project form's choices: [label, starting price in dollars (0 = quote), typical days]
+# The project form's choices and the catalogue services each one is priced from (the lowest price among them).
 PROJECT_TYPES = [
-    ["Website", 450, 10], ["Online store", 2400, 21], ["AI chatbot or voice agent", 1200, 14], ["Dashboard or data", 850, 10],
-    ["Video editing", 200, 4], ["Animation", 150, 12], ["Brand or graphic design", 300, 7], ["App or UI/UX design", 600, 10],
-    ["Something else", 0, 0],
+    ["Website", ["WEB-001", "WEB-002"]], ["Online store", ["WEB-003"]], ["AI chatbot or voice agent", ["AI-001"]],
+    ["Dashboard or data", ["DS-001"]], ["Video editing", ["VID-001"]], ["Animation", ["ANI-001"]],
+    ["Brand or graphic design", ["GFX-001"]], ["App or UI/UX design", ["MOR-001"]], ["Something else", []],
 ]
+
+
+def project_prices(c) -> list[tuple[str, int | None]]:
+    """Each project choice with its starting price in cents from the dashboard's catalogue (None: a person quotes)."""
+    rows = {r["code"]: r for r in c.execute("SELECT code, price_cents, availability FROM services")}
+    out = []
+    for name, codes in PROJECT_TYPES:
+        cents = [rows[k]["price_cents"] for k in codes if k in rows and rows[k]["availability"] != "paused" and rows[k]["price_cents"]]
+        out.append((name, min(cents) if cents else None))
+    return out
 GOALS = ["More sales or bookings", "Look more professional", "Save time", "Launch something new", "Something else"]
 BUDGETS = ["Under $500", "$500 to $1,500", "$1,500 to $5,000", "$5,000 or more", "Not sure yet"]
 TIMINGS = ["As soon as possible", "Within two weeks", "Within a month", "I am flexible"]
@@ -93,7 +104,9 @@ def project_request(body: ProjectRequest, tasks: BackgroundTasks):
     if not picks:
         raise HTTPException(422, "Pick at least one thing to make.")
     rush = body.when == 0
-    items = [(PROJECT_TYPES[p][0], PROJECT_TYPES[p][1] * 100 if PROJECT_TYPES[p][1] else None) for p in picks]
+    with db.tx() as c:
+        prices = project_prices(c)
+    items = [prices[p] for p in picks]
     base = sum(c or 0 for _, c in items)
     if rush and base:
         items.append(("Rush delivery (+25%)", round(base * 0.25)))
@@ -231,7 +244,18 @@ def site_settings(response: Response):
     return {k: w.get(k) for k in ("hl", "sub", "phone", "tg", "bannerText")} | {
         "live_calls": live, "answering": fin_answering(), "owner": settings_store.owner_first_name(),
         "ownerName": settings_store.owner_name(), "email": get_settings().contact_email,
-        "hours": settings_store.business_days(), "tz": zone, "tzLabel": now().astimezone(tz()).tzname() or zone}
+        "hours": settings_store.business_days(), "tz": zone, "tzLabel": now().astimezone(tz()).tzname() or zone,
+        "services": site_services()}
+
+
+def site_services() -> list[dict]:
+    """The dashboard's catalogue as the website shows it. A paused service is listed without its price."""
+    out = []
+    for r in db.all_rows("SELECT code, price_cents, price_label, days, availability FROM services ORDER BY sort, id"):
+        paused = r["availability"] == "paused"
+        out.append({"code": r["code"], "price": None if paused else r["price_label"], "cents": None if paused else r["price_cents"],
+                    "days": r["days"], "av": r["availability"]})
+    return out
 
 
 STATS_DAYS = 14

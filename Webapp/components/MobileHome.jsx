@@ -4,6 +4,7 @@
 // The logic class below is the design's own component logic; render() is the design's template.
 import React from 'react';
 import { DCLogic, DcLink, DcStyle, dcInterp, dcList, dcStyle } from '../lib/dc';
+import { pricer, CODES } from '../lib/prices';
 import { siteVals } from '../lib/site';
 import { SiteContext } from './site/SiteProvider';
 import Logo from './Logo';
@@ -16,14 +17,15 @@ class Component extends DCLogic {
   componentDidMount() { this.a = setInterval(() => this.setState({ li: (this.state.li + 1) % 8 }), 2600); this.b = setInterval(() => this.setState({ secs: this.state.li === 0 ? 0 : this.state.secs + 1 }), 1000); }
   componentWillUnmount() { clearInterval(this.a); clearInterval(this.b); }
   renderVals() {
+    const PX = pricer(this.context);
     const s = this.state;
-    const L = [['d', "Hi, I'm Fin, DeepWork's automated assistant. This call is recorded."], ['c', 'I need a logo and a simple website for my bakery.'], ['d', 'The Logo and Brand Kit is $300, about a week.'], ['d', 'A Landing Page is $450, five working days. Add both?'], ['c', 'Yes please.'], ['d', 'Saved as DW-2026-0060. Your email is on its way.']];
+    const L = [['d', "Hi, I'm Fin, DeepWork's automated assistant. This call is recorded."], ['c', 'I need a logo and a simple website for my bakery.'], ['d', 'The Logo and Brand Kit is ' + PX.pn('GFX-001', '$300') + ', about a week.'], ['d', 'A Landing Page is ' + PX.pn('WEB-001', '$450') + ', five working days. Add both?'], ['c', 'Yes please.'], ['d', 'Saved as DW-2026-0060. Your email is on its way.']];
     const shown = Math.min(s.li + 1, L.length);
     const speaker = s.li < L.length ? L[s.li][0] : null;
-    const its = []; if (s.li >= 2) its.push(['Logo and Brand Kit', 300]); if (s.li >= 3) its.push(['Landing Page', 450]);
+    const its = []; if (s.li >= 2) its.push(['Logo and Brand Kit', PX.n('GFX-001', 300)]); if (s.li >= 3) its.push(['Landing Page', PX.n('WEB-001', 450)]);
     const pad = (v) => String(v).padStart(2, '0');
     const ST2 = this.props.stats && this.props.stats.calls > 0 ? this.props.stats : null;
-    const CARDS = [['Development', '$450', '#B5532F', 'border-radius:8px'], ['AI', '$700', '#6A9BCC', 'border-radius:50%'], ['Data', '$350', '#788C5D', 'border-radius:4px 4px 0 0'], ['Video', '$40 / min', '#D97757', 'border-radius:12px'], ['Animation', '$150', '#38668F', 'border-radius:50%'], ['Design', '$220', '#5A6B44', 'border-radius:50% 0'], ['UI/UX', '$50 / hr', '#141413', 'border-radius:10px']];
+    const CARDS = [['Development', PX.from('Development', '$450'), '#B5532F', 'border-radius:8px'], ['AI', PX.from('AI', '$700'), '#6A9BCC', 'border-radius:50%'], ['Data', PX.from('Data', '$350'), '#788C5D', 'border-radius:4px 4px 0 0'], ['Video', PX.from('Video', '$40 / min'), '#D97757', 'border-radius:12px'], ['Animation', PX.from('Animation', '$150'), '#38668F', 'border-radius:50%'], ['Design', PX.from('Design', '$220'), '#5A6B44', 'border-radius:50% 0'], ['UI/UX', PX.from('More', '$50 / hr'), '#141413', 'border-radius:10px']];
     const ST = [['You call or write', 'Call at any hour or send a brief. No form to fight.'], ['Fin writes the order', 'Questions, prices from our list, and the order saved while you talk.'], ['We build it', 'A person replies within one working day and keeps you posted.']];
     return {
       clock: pad(Math.floor(s.secs / 60)) + ':' + pad(s.secs % 60),

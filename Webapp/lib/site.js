@@ -2,6 +2,7 @@
  * What the owner publishes from the dashboard's Website screen (GET /api/public/site), and the wording the
  * website builds from it. Plain module: used by server components (the layout) and client components alike.
  */
+import { cleanServices, pricer } from './prices.js';
 
 /** The supporting line the dashboard starts with. While it is unchanged, each home page keeps its design wording. */
 export const SEED_SUB =
@@ -29,6 +30,8 @@ export const DEFAULT_SITE = {
   owner: 'Amina',
   ownerName: 'Amina Khan',
   email: 'hello@deepwork.example.com',
+  // the dashboard's catalogue (lib/prices.js); null keeps the design's prices
+  services: null,
 };
 
 const WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
@@ -158,6 +161,7 @@ export function normalizeSite(data) {
     owner: str(d.owner, DEFAULT_SITE.owner),
     ownerName: str(d.ownerName, str(d.owner, DEFAULT_SITE.ownerName)),
     email: str(d.email, DEFAULT_SITE.email),
+    services: cleanServices(d.services),
   };
 }
 
@@ -193,5 +197,7 @@ export function siteVals(site) {
     siteOwnerIni: initials(s.ownerName || s.owner || 'Amina Khan'),
     siteEmail: s.email || DEFAULT_SITE.email,
     siteMailto: 'mailto:' + (s.email || DEFAULT_SITE.email),
+    // prices and days from the dashboard's Catalogue, written the way each page writes them (lib/prices.js)
+    sitePx: pricer(s),
   };
 }

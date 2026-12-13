@@ -4,6 +4,7 @@
 // The logic class below is the design's own component logic; render() is the design's template.
 import React from 'react';
 import { DCLogic, DcLink, DcStyle, dcInterp, dcList, dcStyle } from '../lib/dc';
+import { pricer, CODES } from '../lib/prices';
 import { siteVals } from '../lib/site';
 import { SiteContext } from './site/SiteProvider';
 import AskDee from './AskDee';
@@ -20,17 +21,20 @@ class Component extends DCLogic {
     this.FEED = [['Fin answered a call from Lahore about a chatbot', '#D97757'], ['Usman shipped the Hikmah Books product pages', '#6A9BCC'], ['Mahnoor is colour-grading the Noor and Ali film', '#38668F'], ['Amina confirmed order DW-2026-0061', '#788C5D'], ['Fin booked a call back for 5 pm', '#D97757'], ['Laiba sent two logo options to Sana', '#B5532F'], ['Zara is tuning the City Dental chatbot', '#788C5D'], ['Faisal refreshed the Kiran Textiles dashboard', '#B5532F']];
     this.YEARS = [['2021', 'Two freelancers', 'Amina and Usman start taking website jobs from a shared desk in Clifton.', [['2', 'people'], ['31', 'projects that year']]], ['2022', 'A real studio', 'Data and design join the team. Clients start asking for the same people again.', [['5', 'people'], ['80+', 'projects that year']]], ['2023', 'Video and motion', 'Mahnoor and Ahsan join, and DeepWork starts editing films, reels and explainers.', [['7', 'people'], ['7', 'crafts offered']]], ['2025', 'Fin picks up', 'We build our own phone assistant so no call goes unanswered, even at night.', [['24 h', 'phone line'], ['0 s', 'wait to be answered']]], ['2026', 'Phone first', 'Most new projects now start with a call to Fin, and a person confirms every order.', [['108', 'calls in two weeks'], ['37', 'orders by phone']]]];
     this.RULES = ['Says it is an automated assistant at the start of every call, and that the call is recorded.', 'Quotes only from the price list on this website, and never asks for card details.', 'Hands over to a person for refunds, discounts, complaints, rush dates and large orders.', 'Hands over whenever you ask for a person, without arguing.', 'Keeps recordings for 90 days, then deletes them.'];
-    this.CHAT = [[['f', 'Hi, I am Fin, DeepWork\'s automated assistant. This call is recorded. How can I help?'], ['c', 'Oh, so you are not a person?'], ['f', 'That is right. I can take your order or answer questions, or put you through to the team.']],
-      [['c', 'How much is a logo?'], ['f', 'A logo and brand kit is $300. That is straight from our price list.'], ['c', 'Do you need my card?'], ['f', 'No, I never take card details. A person sends you a written quote.']],
+    this.CHAT_ = (P) => ([[['f', 'Hi, I am Fin, DeepWork\'s automated assistant. This call is recorded. How can I help?'], ['c', 'Oh, so you are not a person?'], ['f', 'That is right. I can take your order or answer questions, or put you through to the team.']],
+      [['c', 'How much is a logo?'], ['f', 'A logo and brand kit is ' + P.pn('GFX-001', '$300') + '. That is straight from our price list.'], ['c', 'Do you need my card?'], ['f', 'No, I never take card details. A person sends you a written quote.']],
       [['c', 'Can I get 20% off if I order two things?'], ['f', 'Discounts are for the team to decide, so I will pass this to Amina.'], ['s', 'Handed to Amina, reply within 1 working day']],
       [['c', 'Can I speak to a real person, please?'], ['f', 'Of course. Connecting you to the team now.'], ['s', 'Transferred to the studio line']],
-      [['c', 'What happens to this recording?'], ['f', 'We keep it for 90 days so the team can check your order. Then it is deleted.']]];
+      [['c', 'What happens to this recording?'], ['f', 'We keep it for 90 days so the team can check your order. Then it is deleted.']]]);
+    this.CHAT = this.CHAT_(pricer(null));
     this.JS = [['Day 1', 'Kick-off call', 'Day 1, kick-off call', 'We agree scope, dates and how you want updates.', '#D97757'], ['Every day', 'One coordinator', 'Every day, one coordinator', 'Amina is your one contact, start to finish.', '#6A9BCC'], ['Day 3', 'A first look', 'Day 3, a first look', 'See an early draft, so you can steer it.', '#B5532F'], ['Day 8 to 12', 'Two rounds of changes', 'Day 8 to 12, two rounds of changes', 'Both rounds are included in the price.', '#788C5D'], ['Day 15', 'Handover', 'Day 15, handover', 'Every file is yours, plus 30 days of free fixes.', '#5E4A7A']];
     this.state = { now: this.props.initialNow ?? Date.now(), t: 0, yr: 4, rule: 0, rPin: false, jp: 0, jPlay: true, jHold: false, jPause: 0 };
   }
   componentDidMount() { this.j = setInterval(() => { const s = this.state; if (!s.jPlay || s.jHold) return; if (s.jp >= 100) { if (s.jPause > 40) this.setState({ jp: 0, jPause: 0 }); else this.setState({ jPause: s.jPause + 1 }); return; } const dd = Math.abs(s.jp - Math.round(s.jp / 25) * 25); this.setState({ jp: Math.min(100, s.jp + (dd < 3 ? 0.09 : 0.5)) }); }, 80); this.c = setInterval(() => { const s = this.state; const n = { now: Date.now(), t: s.t + 1 }; if (!s.rPin && (s.t + 1) % 7 === 0) n.rule = (s.rule + 1) % 5; this.setState(n); }, 1000); }
   componentWillUnmount() { clearInterval(this.c); clearInterval(this.j); }
   renderVals() {
+    const PX = pricer(this.context);
+    this.CHAT = this.CHAT_(PX);
     const s = this.state; const d = new Date(s.now + 5 * 3600 * 1000);
     const h = d.getUTCHours(); const mi = d.getUTCMinutes(); const se = d.getUTCSeconds(); const wd = d.getUTCDay();
     const pad = (v) => String(v).padStart(2, '0');

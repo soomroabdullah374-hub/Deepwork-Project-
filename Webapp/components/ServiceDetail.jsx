@@ -4,6 +4,7 @@
 // The logic class below is the design's own component logic; render() is the design's template.
 import React from 'react';
 import { DCLogic, DcLink, DcStyle, dcInterp, dcList, dcStyle } from '../lib/dc';
+import { pricer, CODES } from '../lib/prices';
 import { siteVals } from '../lib/site';
 import { SiteContext } from './site/SiteProvider';
 import AskDee from './AskDee';
@@ -16,7 +17,7 @@ export const DESIGN_PROPS = {"svc":{"editor":"int","default":4,"min":0,"max":27}
 class Component extends DCLogic {
   constructor(p) {
     super(p);
-    this.C = [
+    this.C0 = [
       ['Landing Page', 'Development', 450, '', 5, 'One page that explains your offer and collects enquiries.'], ['Business Website', 'Development', 900, '', 10, 'Up to eight pages with a content editor you can use yourself.'], ['E-commerce Store', 'Development', 2400, '', 21, 'Products, cart, payments and order emails, ready to sell.', 1], ['Custom Web App or MVP', 'Development', 0, '', 45, 'Your idea built as a working product, scoped with a person first.', 1],
       ['Website AI Chatbot', 'AI', 1200, '', 14, 'Answers visitors from your own pages and documents, day and night.'], ['AI Voice Agent Setup', 'AI', 2800, '', 21, 'A phone assistant like Fin for your own business line.', 1], ['AI Workflow Automation', 'AI', 700, ' / workflow', 7, 'Removes a repetitive task, such as copying orders into sheets.'], ['Custom AI or ML', 'AI', 0, '', 30, 'Models built around your data, from classification to forecasting.', 1],
       ['Business Dashboard', 'Data', 850, '', 10, 'Your key numbers on one screen, refreshed automatically.'], ['Predictive Model', 'Data', 1500, '', 15, 'Forecast sales, churn or demand from your history.'], ['Data Cleaning and ETL', 'Data', 600, '', 7, 'Messy spreadsheets merged into one clean, reliable source.'], ['Data Analysis Report', 'Data', 350, ' / report', 5, 'Clear answers to a business question, written in plain words.'],
@@ -25,6 +26,8 @@ class Component extends DCLogic {
       ['Logo and Brand Kit', 'Design', 300, '', 7, 'Logo, colours, type and a one-page guide to use them.'], ['Social Media Kit', 'Design', 220, ' / 12 posts', 5, 'Twelve on-brand post templates you can edit in Canva.'], ['Pitch Deck Design', 'Design', 350, ' / deck', 6, 'Up to 15 slides that make your numbers easy to follow.'], ['Print and Packaging', 'Design', 280, '', 7, 'Labels, boxes, flyers and cards, ready for the printer.'],
       ['UI/UX Design', 'More', 600, ' / 8 screens', 10, 'Clickable app or web screens, tested for clarity and access.'], ['SEO Audit', 'More', 250, ' / audit', 5, 'What stops people finding you, and the fixes in order.'], ['Monthly Maintenance', 'More', 150, ' / month', 3, 'Updates, backups and small changes, every month.'], ['Technical Consulting', 'More', 50, ' / hour', 2, 'An hour with a senior engineer to check a plan or a stack.']
     ];
+    this.C_ = (P) => this.C0.map((x, i) => { const k = CODES[i]; return [x[0], x[1], P.q(k, x[2]), x[3], P.dn(k, x[4]), x[5], P.few(k, x[6]) ? 1 : 0, P.paused(k)]; });
+    this.C = this.C_(pricer(null));
     this.H = [
       ['One page that turns visitors into enquiries.', 'We write, design and build a single fast page around your offer, with a form that sends every enquiry straight to your inbox.'],
       ['A website your team can update without us.', 'Up to eight pages on a simple editor. Change prices, photos and opening hours yourself, whenever you need to.'],
@@ -179,7 +182,8 @@ class Component extends DCLogic {
     ];
     this.YTC = { S: ['#D97757', 'Speaker'], Z: ['#F1B49C', 'Punch-in close-up'], B: ['#6A9BCC', 'B-roll'], T: ['#FAF9F5', 'Title'], R: ['#9AB07D', 'Screen recording'], A: ['#D97757', 'Host'], G: ['#9FC1E3', 'Guest'] };
     this.YTGETS = ['Pauses, repeats and false starts cut out', 'Chapters marked so viewers can jump to what they need', 'Colour matched across every camera and phone', 'Voice cleaned: noise removed and levels evened', 'Titles, name strips and captions in English or Urdu', 'Two rounds of changes, then a file ready to upload'];
-    this.YTFAQ = [['What does per finished minute mean?', 'You pay for the length of the final video. A 10-minute video costs $400, however much raw footage you send.'], ['How much raw footage should I send?', 'Everything you filmed. We usually keep about half of a talking-head recording, and much less of a vlog.'], ['Can you match my earlier videos?', 'Yes. Send two or three of them and we will match the titles, colour and pace.'], ['Do you upload it for me?', 'No. You get the finished file, plus the chapter list written out so you can paste it into your description.']];
+    this.YTFAQ_ = (P) => ([['What does per finished minute mean?', 'You pay for the length of the final video. A 10-minute video costs ' + P.money(10 * P.n('VID-002', 40)) + ', however much raw footage you send.'], ['How much raw footage should I send?', 'Everything you filmed. We usually keep about half of a talking-head recording, and much less of a vlog.'], ['Can you match my earlier videos?', 'Yes. Send two or three of them and we will match the titles, colour and pace.'], ['Do you upload it for me?', 'No. You get the finished file, plus the chapter list written out so you can paste it into your description.']]);
+    this.YTFAQ = this.YTFAQ_(pricer(null));
     this.SECT = [['fit', 'Fit'], ['style', 'Style'], ['pkg', 'Price'], ['tl', 'Timeline'], ['inc', 'Included'], ['more', 'Bundles'], ['cmp', 'Compare']];
     const start = Number(this.props.svc ?? 4) || 0;
     this.state = this.fresh(start, 0);
@@ -226,10 +230,13 @@ class Component extends DCLogic {
     this.timers.push(setTimeout(() => this.setState({ msgs: this.state.msgs.concat([['b', q[1], q[2]]]).slice(-5), typing: false, phase: 3 }), 1600));
   }
   renderVals() {
+    const PX = pricer(this.context);
+    this.YTFAQ = this.YTFAQ_(PX);
+    this.C = this.C_(PX);
     const s = this.state;
     const cur = s.cur; const c = this.C[cur]; const ar = c[1];
     const money = (v) => '$' + v.toLocaleString('en-US');
-    const priceOf = (x) => x[2] ? money(x[2]) + x[3] : 'Quote';
+    const priceOf = (x) => x[7] ? 'Paused' : x[2] ? money(x[2]) + x[3] : 'Quote';
     const el = s.tick - s.t0;
     const page = (i) => 'Svc' + this.C[i][0].replace(/[^A-Za-z0-9]/g, '') + '.dc.html';
     const ctlBtn = 'display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 13px;border-radius:999px;border:1px solid #D1CFC5;background:#FFFFFF;color:#141413;font-size:13px;font-weight:600;cursor:pointer';
@@ -559,10 +566,10 @@ class Component extends DCLogic {
       h1: this.H[cur][0], lead: this.H[cur][1],
       h1Style: 'margin:0;font-family:\'Source Serif 4\',Georgia,serif;font-weight:500;font-size:64px;line-height:68px;letter-spacing:-0.035em;animation:' + rise + ' .9s cubic-bezier(.2,.8,.2,1) 60ms both',
       leadStyle: 'margin:0;font-size:19px;line-height:31px;color:#5E5D59;max-width:44ch;animation:' + rise + ' .9s cubic-bezier(.2,.8,.2,1) 140ms both',
-      priceBig: c[2] ? money(c[2]) : 'Quote', priceNote: c[2] ? (c[3] ? c[3].replace(' / ', 'per ') : 'one-off') : 'after a short scoping call',
+      priceBig: c[7] ? 'Paused' : c[2] ? money(c[2]) : 'Quote', priceNote: c[7] ? 'not taking orders right now' : c[2] ? (c[3] ? c[3].replace(' / ', 'per ') : 'one-off') : 'after a short scoping call',
       daysBig: c[4] + (c[4] === 1 ? ' day' : ' days'),
-      statusBig: c[6] ? 'Few slots' : 'Open', statusNote: c[6] ? 'book early this month' : 'taking new projects',
-      statusDot: 'width:10px;height:10px;border-radius:50%;background:' + (c[6] ? '#D9A441' : '#5A6B44'),
+      statusBig: c[7] ? 'Paused' : c[6] ? 'Few slots' : 'Open', statusNote: c[7] ? 'ask us when it reopens' : c[6] ? 'book early this month' : 'taking new projects',
+      statusDot: 'width:10px;height:10px;border-radius:50%;background:' + (c[7] ? '#9E2F1F' : c[6] ? '#D9A441' : '#5A6B44'),
       stageBox: 'border-radius:28px;padding:14px;box-shadow:0 40px 80px rgba(20,20,19,.16);transition:background-color .5s;background:' + this.TINT[ar] + ';animation:' + rise + ' .9s cubic-bezier(.2,.8,.2,1) 120ms both',
       stageIco: 'width:26px;height:26px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;color:#FFFFFF;background:' + this.COL[ar],
       stageLabel: st[0], stageHint: st[1], ctlBtn,
@@ -584,7 +591,7 @@ class Component extends DCLogic {
           legend: used.map((u) => ({ t: this.YTC[u][1], sw: 'width:12px;height:12px;border-radius:3px;background:' + this.YTC[u][0] })),
           stats: Y[2].map((x, k) => ({ v: x[0], l: x[1], box: 'display:flex;flex-direction:column;gap:4px;animation:' + (s.ytS % 2 ? 'wRiseB' : 'wRise') + ' .5s cubic-bezier(.2,.8,.2,1) ' + (k * 70) + 'ms both' })),
           steps: Y[3].map((t, k) => ({ n: String(k + 1), t, row: 'display:flex;gap:12px;align-items:flex-start;font-size:16px;line-height:24px;animation:' + (s.ytS % 2 ? 'wRiseB' : 'wRise') + ' .5s cubic-bezier(.2,.8,.2,1) ' + (k * 70) + 'ms both' })),
-          ratio: 'About ' + raw + ' ' + Y[5] + ' finished minutes', cost: 'At $40 a finished minute, about ' + money(Y[5] * 40) }; })(),
+          ratio: 'About ' + raw + ' ' + Y[5] + ' finished minutes', cost: 'At ' + money(PX.n('VID-002', 40)) + ' a finished minute, about ' + money(Y[5] * PX.n('VID-002', 40)) }; })(),
       fitGood: this.FIT[cur][0],
       fitNot: this.FIT[cur][1].map(([t, alt]) => ({ t, href: page(alt), cta: 'Try ' + this.C[alt][0] + ' instead',
         style: 'align-self:flex-start;display:inline-flex;align-items:center;gap:7px;min-height:38px;padding:0 14px 0 8px;border-radius:999px;text-decoration:none;font-size:14px;font-weight:600;background:' + this.TINT[this.C[alt][1]] + ';color:' + this.INK[this.C[alt][1]],

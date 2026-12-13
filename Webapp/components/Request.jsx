@@ -4,6 +4,7 @@
 // The logic class below is the design's own component logic; render() is the design's template.
 import React from 'react';
 import { DCLogic, DcLink, DcStyle, dcInterp, dcList, dcStyle, dcText } from '../lib/dc';
+import { pricer, CODES } from '../lib/prices';
 import { api } from '../lib/api';
 import { siteVals } from '../lib/site';
 import { SiteContext } from './site/SiteProvider';
@@ -16,7 +17,9 @@ export const DESIGN_PROPS = {"$preview":{"width":1440,"height":1960}};
 class Component extends DCLogic {
   constructor(p) {
     super(p);
-    this.SV = [['Website', 'from $450, about 5 to 10 days', 450, 10], ['Online store', 'from $2,400, about 21 days', 2400, 21], ['AI chatbot or voice agent', 'from $1,200, about 14 days', 1200, 14], ['Dashboard or data', 'from $850, about 10 days', 850, 10], ['Video editing', 'from $200, about 4 days', 200, 4], ['Animation', 'from $150, about 12 days', 150, 12], ['Brand or graphic design', 'from $300, about 7 days', 300, 7], ['App or UI/UX design', 'from $600, about 10 days', 600, 10], ['Something else', 'We will scope it with you', 0, 0]];
+    this.SV0 = [['Website', 'from $450, about 5 to 10 days', 450, 10], ['Online store', 'from $2,400, about 21 days', 2400, 21], ['AI chatbot or voice agent', 'from $1,200, about 14 days', 1200, 14], ['Dashboard or data', 'from $850, about 10 days', 850, 10], ['Video editing', 'from $200, about 4 days', 200, 4], ['Animation', 'from $150, about 12 days', 150, 12], ['Brand or graphic design', 'from $300, about 7 days', 300, 7], ['App or UI/UX design', 'from $600, about 10 days', 600, 10], ['Something else', 'We will scope it with you', 0, 0]];
+    this.SV_ = (P) => this.SV0.map((x, i) => { const k = [['WEB-001', 'WEB-002'], ['WEB-003'], ['AI-001'], ['DS-001'], ['VID-001'], ['ANI-001'], ['GFX-001'], ['MOR-001'], []][i]; if (!P.loaded || !k.length) return x; const price = P.low(k, x[2]); const ds = k.map((c) => P.dn(c, x[3])); const lo = Math.min(...ds), hi = Math.max(...ds); return [x[0], price ? 'from ' + P.money(price) + ', about ' + (lo === hi ? lo : lo + ' to ' + hi) + ' days' : 'We will scope it with you', price, hi]; });
+    this.SV = this.SV_(pricer(null));
     this.GO = [['More sales or bookings', 'Turn visitors into customers'], ['Look more professional', 'Earn trust at first glance'], ['Save time', 'Automate the repetitive parts'], ['Launch something new', 'A product, shop or idea'], ['Something else', 'Tell us in a later question']];
     this.VB = ['Warm', 'Bold', 'Minimal', 'Playful', 'Premium', 'Friendly', 'Modern', 'Calm', 'Trustworthy', 'Local'];
     this.BU = [['Under $500', 'A small, focused job'], ['$500 to $1,500', 'Most single projects'], ['$1,500 to $5,000', 'Bigger builds and bundles'], ['$5,000 or more', 'Large or ongoing work'], ['Not sure yet', 'We will suggest options']];
@@ -47,6 +50,8 @@ class Component extends DCLogic {
     }
   }
   renderVals() {
+    const PX = pricer(this.context);
+    this.SV = this.SV_(PX);
     const s = this.state; const money = (v) => '$' + v.toLocaleString('en-US');
     const okEmail = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s.email);
     const picked = this.SV.map((o, i) => [o, i]).filter(([, i]) => s.picks[i]);

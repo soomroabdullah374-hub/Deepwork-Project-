@@ -4,6 +4,7 @@
 // The logic class below is the design's own component logic; render() is the design's template.
 import React from 'react';
 import { DCLogic, DcLink, DcStyle, dcInterp, dcList, dcStyle } from '../lib/dc';
+import { pricer, CODES } from '../lib/prices';
 import { bookingDays, chatSlots } from '../lib/slots';
 import { pageUrl } from '../lib/routes';
 import { DEFAULT_SITE } from '../lib/site';
@@ -213,6 +214,7 @@ class Component extends DCLogic {
     this.reply(a, a.tab === 2 && num ? () => this.track(num[0]) : null);
   }
   renderVals() {
+    const PX = pricer(this.context);
     const s = this.state;
     const P = {
       chat: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z',
@@ -295,7 +297,7 @@ class Component extends DCLogic {
       home: !inChat, inChat,
       hello: hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening',
       actions: [
-        ['Get a price', 'From $40, in seconds', P.tag, '#FBEDE6', '#8A3E22', () => this.ask('What are your prices?')],
+        ['Get a price', 'From ' + PX.money(PX.low(CODES, 40) || 40) + ', in seconds', P.tag, '#FBEDE6', '#8A3E22', () => this.ask('What are your prices?')],
         ['Start a project', 'Tell us what you need', P.spark, '#EEF3E8', '#3F4B30', () => this.ask('I want to start a project')],
         ['Track an order', 'With your order number', P.box, '#E4EEF7', '#38668F', () => this.openTab(2)],
         ['Talk to a person', 'Call or book a time', P.user, '#F3EEF8', '#5E4A7A', () => this.ask('I want to talk to a person')]

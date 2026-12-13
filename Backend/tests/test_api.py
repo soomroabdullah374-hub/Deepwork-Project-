@@ -212,6 +212,37 @@ def test_website_chat_keeps_its_conversation_and_ratings(client):
         db.run("DELETE FROM chat_sessions WHERE id = %s", (sid,))
 
 
+def test_website_prices_follow_the_catalogue(client, auth):
+    """The website shows the catalogue (GET /public/site) and the project form prices its order from it."""
+    from app import db
+
+    def request(picks):
+        r = client.post("/api/public/requests", json={
+            "name": "Price Test", "picks": picks, "goal": 0, "vibe": [], "budget": 1, "when": 1,
+            "desc": "Checking that the form uses the catalogue.", "email": "price@example.com", "phone": "", "agree": True})
+        assert r.status_code == 200, r.text
+        return db.all_rows("SELECT i.name, i.price_cents FROM order_items i JOIN orders o ON o.id = i.order_id "
+                           "WHERE o.number = %s ORDER BY i.position", (r.json()["number"],))
+
+    site = {s["code"]: s for s in client.get("/api/public/site").json()["services"]}
+    assert len(site) == 28 and site["WEB-001"] == {"code": "WEB-001", "price": "$450", "cents": 45000, "days": 5, "av": "available"}
+    assert site["WEB-004"]["price"] == "Quote" and site["WEB-004"]["cents"] is None
+    assert request([0, 1]) == [{"name": "Website", "price_cents": 45000}, {"name": "Online store", "price_cents": 240000}]
+    try:
+        client.patch("/api/catalogue/WEB-001", json={"price": "$520", "days": 6}, headers=auth)
+        client.patch("/api/catalogue/WEB-003", json={"availability": "paused"}, headers=auth)
+        site = {s["code"]: s for s in client.get("/api/public/site").json()["services"]}
+        assert site["WEB-001"]["price"] == "$520" and site["WEB-001"]["days"] == 6
+        assert site["WEB-003"]["price"] is None and site["WEB-003"]["av"] == "paused"  # hidden while paused
+        # "Website" starts at the lower of the landing page and the business website; a paused store is quoted by a person
+        assert request([0, 1]) == [{"name": "Website", "price_cents": 52000}, {"name": "Online store", "price_cents": None}]
+        client.patch("/api/catalogue/WEB-001", json={"price": "$1,000"}, headers=auth)
+        assert request([0])[0]["price_cents"] == 90000
+    finally:
+        client.patch("/api/catalogue/WEB-001", json={"price": "$450", "days": 5}, headers=auth)
+        client.patch("/api/catalogue/WEB-003", json={"availability": "limited"}, headers=auth)
+
+
 def test_catalogue_prices_are_written_one_way(client, auth):
     from app.routers.actions import parse_price
     assert parse_price("1200", "$450") == (120000, "$1,200")
