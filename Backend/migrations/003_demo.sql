@@ -1,5 +1,6 @@
 -- Generated from the DeepWork design. Safe to run more than once.
--- Sample records from the design (orders, calls, escalations, inbox, emails), marked demo = true.
+-- Sample records from the design (orders, calls, escalations, inbox, emails, two knowledge documents), marked demo = true,
+-- and the design's made-up history on the Agent and Website screens.
 -- Times are relative to when this file runs. Remove them all with: python -m scripts.clear_demo
 
 -- Orders
@@ -141,3 +142,20 @@ CROSS JOIN LATERAL (
                          * GREATEST(interval '0 seconds', now() - (date_trunc('day', now() AT TIME ZONE 'Asia/Karachi') AT TIME ZONE 'Asia/Karachi') - interval '31 minutes')
                END AS t) AS v
 WHERE NOT EXISTS (SELECT 1 FROM site_visits WHERE demo);
+
+-- Knowledge base: the design's two documents that are not live (one waiting for approval, one archived)
+INSERT INTO knowledge_docs (title, kind, status, body, chunks, updated_at, updated_by, demo) SELECT 'Supplier terms.pdf', 'Other', 'Needs approval', 'Terms for outside suppliers: stock footage, music and font licences are bought per project and passed on at cost. Hosting providers are billed monthly. These terms are for the team only and are not shared with customers.
+', 5, now() - interval '30 minutes', 'Usman Raza', true WHERE NOT EXISTS (SELECT 1 FROM knowledge_docs WHERE title = 'Supplier terms.pdf');
+INSERT INTO knowledge_docs (title, kind, status, body, chunks, updated_at, updated_by, demo) SELECT 'Pricing sheet (old)', 'Pricing', 'Archived', 'Old price list, replaced on 10 Nov. Do not quote from this sheet.
+', 4, now() - interval '24480 minutes', 'Amina Khan', true WHERE NOT EXISTS (SELECT 1 FROM knowledge_docs WHERE title = 'Pricing sheet (old)');
+-- Agent: versions 5 to 7 from the design, while the agent still has its starting settings. The fifth field marks them
+-- as sample entries for scripts.clear_demo.
+UPDATE app_settings SET value = value || jsonb_build_object('version', 7, 'version_history', jsonb_build_array(
+       jsonb_build_array(7, to_char((now() - interval '3 days') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS') || '+00:00', 'Amina Khan', 'Raised E8 limit to $5,000', 'demo'),
+       jsonb_build_array(6, to_char((now() - interval '6 days') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS') || '+00:00', 'Amina Khan', 'Greeting wording', 'demo'),
+       jsonb_build_array(5, to_char((now() - interval '14 days') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS') || '+00:00', 'Amina Khan', 'E1 down to 2 turns', 'demo')))
+WHERE key = 'agent' AND (value->>'version')::int = 1 AND jsonb_array_length(COALESCE(value->'version_history', '[]'::jsonb)) <= 1;
+
+-- Website: the design's recent changes, while nothing has been published yet (two fields each; published changes have three)
+UPDATE app_settings SET value = jsonb_set(value, '{history}', '[["Hero headline and phone number", "20 Nov, Amina Khan"], ["Added Raast Pay to Recent work", "14 Nov, Laiba Noor"], ["New pricing for video editing", "2 Nov, Amina Khan"]]'::jsonb)
+WHERE key = 'website' AND jsonb_array_length(COALESCE(value->'history', '[]'::jsonb)) = 0;

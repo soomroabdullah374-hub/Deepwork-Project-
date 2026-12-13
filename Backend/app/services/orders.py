@@ -5,6 +5,7 @@ from psycopg import Connection
 
 from .. import db
 from ..config import get_settings
+from . import settings_store
 from ..timefmt import day_month, day_month_year, hhmm, day_offset, now, today_local
 
 STATUSES = ["New", "Needs review", "Confirmed", "In progress", "In review", "Delivered", "Cancelled"]
@@ -26,12 +27,13 @@ def next_number(conn: Connection) -> str:
     return f"DW-{today_local().year}-{n:04d}"
 
 
-def review_reason(items: list[tuple[str, int | None]], rush: bool = False) -> str:
+def review_reason(items: list[tuple[str, int | None]], rush: bool = False, conn: Connection | None = None) -> str:
     total = sum(p or 0 for _, p in items)
     if any(p is None for _, p in items):
         return "Includes custom work that a person must quote."
-    if total > get_settings().auto_order_limit_cents:
-        return "The total is over the $%s limit for automatic orders." % f"{get_settings().auto_order_limit_cents // 100:,}"
+    limit = settings_store.order_limit_cents(conn)   # rule E8 on the Agent screen
+    if total > limit:
+        return "The total is over the $%s limit for automatic orders." % f"{limit // 100:,}"
     if rush:
         return "The customer asked for a rush date."
     return ""
@@ -41,12 +43,13 @@ def create_order(conn: Connection, *, name: str, source: str, items: list[tuple[
                  phone: str | None = None, business: str | None = None, brief: dict | None = None, call_ref: str | None = None,
                  force_review: str = "", rush: bool = False, actor: str = "Fin") -> dict:
     number = next_number(conn)
-    reason = force_review or review_reason(items, rush)
+    reason = force_review or review_reason(items, rush, conn)
     status = "Needs review" if reason else "New"
+    # the owner looks after new orders; the confirmation email and the tracking page name them
     row = conn.execute(
-        """INSERT INTO orders (number, customer_name, email, phone, business, source, status, review_reason, call_ref, brief)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *""",
-        (number, name, email, phone, business, source, status, reason, call_ref, db.jsonb(brief or {})),
+        """INSERT INTO orders (number, customer_name, email, phone, business, source, status, review_reason, call_ref, brief, coordinator)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *""",
+        (number, name, email, phone, business, source, status, reason, call_ref, db.jsonb(brief or {}), settings_store.owner_name(conn)),
     ).fetchone()
     for i, (iname, cents) in enumerate(items):
         conn.execute("INSERT INTO order_items (order_id, position, name, price_cents) VALUES (%s, %s, %s, %s)", (row["id"], i, iname, cents))

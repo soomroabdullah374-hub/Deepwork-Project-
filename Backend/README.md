@@ -12,7 +12,10 @@ cp .env.example .env        # then fill in DATABASE_URL and SECRET_KEY at least
 .venv/bin/uvicorn app.main:app --port 8000
 ```
 
-- `scripts.migrate` creates the tables and loads the service catalogue, the knowledge base and the default settings. `--demo` also loads the sample orders, calls and emails from the design. They are marked `demo` and are never emailed. Remove them with `python -m scripts.clear_demo`.
+- `scripts.migrate` creates the tables and loads the service catalogue, the knowledge base and the default settings. Without `--demo` the dashboard starts empty: no orders or calls, the agent at version 1, no website changes yet. `--demo` also loads the design's sample orders, calls, emails and two extra knowledge documents, and the made-up history on the Agent and Website screens. They are marked `demo` and are never emailed. Remove them with `python -m scripts.clear_demo` (versions activated since stay).
+- The starting knowledge documents describe the studio as the design does, team names included. Edit them on the Knowledge screen if yours differ: Fin answers from them.
+- New orders name the first owner as their coordinator. Orders over the Large order amount (rule E8 on the Agent screen) wait for a person; `AUTO_ORDER_LIMIT_CENTS` applies only if that rule has no amount.
+- Until the owner sets the studio's number on the Website screen, the website and the email footer show the Twilio number (`TWILIO_PHONE_NUMBER`) if there is one, else the design's sample number.
 - The first owner account is created on start-up from `ADMIN_EMAIL` and `ADMIN_PASSWORD`. Add more people with `python -m scripts.create_user email "Name" --role Staff`, or invite them from Settings in the dashboard.
 - `GET /api/health` shows which services are switched on.
 

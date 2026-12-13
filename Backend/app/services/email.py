@@ -25,7 +25,7 @@ MAX_ATTEMPTS = 5             # then the email counts as failed (the Email log sa
 def queue(conn: Connection, *, kind: str, to: str, ref: str | None, subject: str, body: str, cta: str = "",
           cta_url: str = "", rows: list[tuple[str, str]] | None = None) -> int:
     """Save an email to the log. It goes out on the next send pass (right after the request, or within a minute)."""
-    html_body = render_html(subject, body, cta, cta_url, rows)
+    html_body = render_html(subject, body, cta, cta_url, rows, settings_store.public_phone(conn=conn))
     row = conn.execute(
         """INSERT INTO email_log (kind, to_email, ref, status, subject, body, cta, html, next_attempt_at)
            VALUES (%s, %s, %s, 'Queued', %s, %s, %s, %s, now()) RETURNING id""",
@@ -34,8 +34,11 @@ def queue(conn: Connection, *, kind: str, to: str, ref: str | None, subject: str
     return row["id"]
 
 
-def render_html(subject: str, body: str, cta: str = "", cta_url: str = "", rows: list[tuple[str, str]] | None = None) -> str:
+def render_html(subject: str, body: str, cta: str = "", cta_url: str = "", rows: list[tuple[str, str]] | None = None,
+                phone_number: str | None = None) -> str:
+    """The email around the text. The footer gives the number customers call (see settings_store.public_phone)."""
     esc = html.escape
+    phone_number = phone_number or settings_store.public_phone()
     table = ""
     if rows:
         trs = "".join(
@@ -54,7 +57,7 @@ def render_html(subject: str, body: str, cta: str = "", cta_url: str = "", rows:
 <p style="margin:0 0 24px;font-weight:700;font-size:18px;color:#141413"><span style="color:#D97757">&#9679;</span> DeepWork</p>
 <h1 style="margin:0 0 16px;font-family:Georgia,serif;font-weight:500;font-size:26px;line-height:32px;color:#141413">{esc(subject)}</h1>
 {paras}{table}{button}
-<p style="margin:28px 0 0;font-size:13px;line-height:20px;color:#8B897F">DeepWork studio, Karachi. Call +92 21 0000 0000 at any hour.</p>
+<p style="margin:28px 0 0;font-size:13px;line-height:20px;color:#8B897F">DeepWork studio, Karachi. Call {esc(phone_number)} at any hour.</p>
 </td></tr></table></td></tr></table></body></html>"""
 
 

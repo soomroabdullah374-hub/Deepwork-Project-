@@ -2,6 +2,7 @@
 import re
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -931,8 +932,9 @@ def website_screen(user: dict = Depends(current_user)):
                 hist.append([h[0], h[1]])
         else:
             hist.append(list(h[:2]))
-    return {"LIVE": {k: w.get(k) for k in ("hl", "sub", "phone", "tg", "bannerText")}, "hist": hist[:4], "visitors": visits.stats(),
-            "nav": nav_data(user)}
+    host = urlsplit(get_settings().site_url).netloc or "deepwork.example.com"
+    return {"LIVE": {k: w.get(k) for k in ("hl", "sub", "tg", "bannerText")} | {"phone": settings_store.public_phone(w)},
+            "hist": hist[:4], "visitors": visits.stats(), "host": host, "nav": nav_data(user)}
 
 
 TEST_CALL_STALE = 150   # seconds: a test call still ringing after this long did not get through

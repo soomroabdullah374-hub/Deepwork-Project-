@@ -241,8 +241,8 @@ def site_settings(response: Response):
     # Opening hours from the dashboard's Settings (Monday..Sunday: [open?, opens, closes]) in the studio's time zone,
     # so the footer, the About page and the contact page say when people reply.
     zone = get_settings().timezone
-    return {k: w.get(k) for k in ("hl", "sub", "phone", "tg", "bannerText")} | {
-        "live_calls": live, "answering": fin_answering(), "owner": settings_store.owner_first_name(),
+    return {k: w.get(k) for k in ("hl", "sub", "tg", "bannerText")} | {
+        "phone": settings_store.public_phone(w), "live_calls": live, "answering": fin_answering(), "owner": settings_store.owner_first_name(),
         "ownerName": settings_store.owner_name(), "email": get_settings().contact_email,
         "hours": settings_store.business_days(), "tz": zone, "tzLabel": now().astimezone(tz()).tzname() or zone,
         "services": site_services()}

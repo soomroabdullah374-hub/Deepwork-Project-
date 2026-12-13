@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS orders (
   review_reason    text NOT NULL DEFAULT '',
   paid_state       smallint NOT NULL DEFAULT 0 CHECK (paid_state BETWEEN 0 AND 2),  -- 0 none, 1 deposit, 2 in full
   payment_method   text NOT NULL DEFAULT 'Bank transfer',
-  coordinator      text NOT NULL DEFAULT 'Amina Khan',
+  coordinator      text NOT NULL DEFAULT '',             -- the owner's name, set when the order is created
   due_date         date,
   headline         text,                                 -- custom tracking headline (optional)
   call_ref         text,
@@ -182,7 +182,7 @@ CREATE TABLE IF NOT EXISTS knowledge_docs (
   body             text NOT NULL DEFAULT '',
   chunks           integer NOT NULL DEFAULT 0,
   updated_at       timestamptz NOT NULL DEFAULT now(),
-  updated_by       text NOT NULL DEFAULT 'Amina Khan'
+  updated_by       text NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS knowledge_gaps (
@@ -270,3 +270,7 @@ ALTER TABLE email_log ADD COLUMN IF NOT EXISTS failed_at timestamptz;
 ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS demo boolean NOT NULL DEFAULT false;
 ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
 ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('Owner', 'Staff', 'Viewer'));
+-- No design names as defaults (databases made before this change too), and the design's sample documents are marked demo.
+ALTER TABLE orders ALTER COLUMN coordinator SET DEFAULT '';
+ALTER TABLE knowledge_docs ALTER COLUMN updated_by SET DEFAULT '';
+ALTER TABLE knowledge_docs ADD COLUMN IF NOT EXISTS demo boolean NOT NULL DEFAULT false;
