@@ -107,6 +107,24 @@ def place_call(to: str, twiml: str, status_url: str | None = None) -> str | None
     return r.get("sid") if r else None
 
 
+def place_call_url(to: str, url: str, status_url: str | None = None, ring_seconds: int = 25,
+                   voicemail_check: bool = False) -> str | None:
+    """Ring a phone; when someone picks up, Twilio asks `url` what to do. Returns the call id. The status URL hears
+    how the call ended. With voicemail_check, Twilio tells `url` whether a person or a voicemail answered (AnsweredBy),
+    after the voicemail's beep, so a message can be left there."""
+    s = get_settings()
+    to = to_e164(to)
+    if not (s.voice_enabled and s.twilio_phone_number and to):
+        return None
+    data = {"To": to, "From": s.twilio_phone_number, "Url": url, "Method": "POST", "Timeout": str(ring_seconds)}
+    if voicemail_check:
+        data["MachineDetection"] = "DetectMessageEnd"
+    if status_url:
+        data |= {"StatusCallback": status_url, "StatusCallbackMethod": "POST", "StatusCallbackEvent": "completed"}
+    r = _post("Calls", data)
+    return r.get("sid") if r else None
+
+
 def test_call_twiml() -> str:
     """Settings > Phone line > Send a test call: the owner presses 1 to show that hand-overs reach them."""
     s = get_settings()

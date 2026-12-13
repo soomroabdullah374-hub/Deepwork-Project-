@@ -84,6 +84,14 @@ def spoken(ws):
     return "".join(m["token"] for m in ws.sent if m["type"] == "text").strip()
 
 
+@pytest.fixture(autouse=True)
+def lines_free():
+    """Each test starts with every phone line free: calls earlier tests left open would count as lines in use, and the
+    sixth caller hears that every line is busy (services/busy_line.py)."""
+    db.run("UPDATE calls SET status = 'ended', ended_at = now() WHERE status = 'live'")
+    db.run("UPDATE busy_callbacks SET status = 'cancelled' WHERE status IN ('waiting', 'calling')")
+
+
 # ---------------------------------------------------------------- tests
 
 def test_order_taken_on_a_call(client, monkeypatch, settings):
@@ -424,3 +432,174 @@ def test_change_the_time_moves_the_booking(client):
     assert db.one_row("SELECT count(*) AS n FROM callbacks WHERE id = %s AND status = 'booked'", (one["id"],))["n"] == 1
     db.run("DELETE FROM callbacks WHERE phone LIKE '0300 555 017%'")
     db.run("DELETE FROM inbox_messages WHERE phone LIKE '0300 555 017%'")
+
+
+# ---------------------------------------------------------------- every line busy (services/busy_line.py)
+
+@pytest.fixture
+def line(settings):
+    """A working phone line with its own number."""
+    settings.twilio_account_sid, settings.twilio_auth_token, settings.anthropic_api_key = "ACtest", "token123", "test-key"
+    settings.twilio_phone_number = "+922100000000"
+    return settings
+
+
+def twilio_post(client, path, params):
+    return client.post(path, content=urlencode(params),
+                       headers={"X-Twilio-Signature": sign("token123", "https://api.test.example" + path, params),
+                                "Content-Type": "application/x-www-form-urlencoded"})
+
+
+def placed(monkeypatch, sids):
+    """Fake Twilio: each call placed gets the next id."""
+    from app.services import phone
+    asked, left = [], list(sids)
+    monkeypatch.setattr(phone, "_post", lambda path, data: asked.append((path, data)) or ({"sid": left.pop(0)} if left else None))
+    return asked
+
+
+def waiting_for(number):
+    return db.one_row("SELECT * FROM busy_callbacks WHERE phone = %s ORDER BY id DESC LIMIT 1", (number,))
+
+
+def test_every_line_busy_promises_a_call_back(client, line, auth):
+    for i in range(5):
+        new_call(f"CA_full_{i}")
+    r = twilio_post(client, "/api/voice/incoming", {"CallSid": "CA_busy_in_1", "From": "+923001112233", "To": "+922100000000"})
+    assert r.status_code == 200, r.text
+    assert "will call you back on this number within 10 minutes" in r.text and "<Hangup/>" in r.text
+    assert "<ConversationRelay" not in r.text
+    assert db.one_row("SELECT 1 AS x FROM calls WHERE provider_sid = 'CA_busy_in_1'") is None
+    cb = waiting_for("+923001112233")
+    assert cb["status"] == "waiting" and cb["attempts"] == 0 and cb["incoming_sid"] == "CA_busy_in_1"
+
+    # ringing again while waiting does not queue a second call back
+    twilio_post(client, "/api/voice/incoming", {"CallSid": "CA_busy_in_2", "From": "+923001112233"})
+    assert db.one_row("SELECT count(*) AS n FROM busy_callbacks WHERE phone = '+923001112233' AND status = 'waiting'")["n"] == 1
+
+    # a hidden number can't be rung back, so the caller is told to try again
+    r = twilio_post(client, "/api/voice/incoming", {"CallSid": "CA_busy_hidden", "From": "+266696687"})
+    assert "your number is hidden" in r.text and "within 10 minutes" not in r.text
+    assert db.one_row("SELECT count(*) AS n FROM busy_callbacks WHERE incoming_sid = 'CA_busy_hidden'")["n"] == 0
+
+    live = client.get("/api/screens/live", headers=auth).json()
+    assert live["waiting"] == 1 and len(live["calls"]) == 5
+
+
+def test_fin_rings_back_when_a_line_is_free(client, line, monkeypatch):
+    from app.services import busy_line
+    with db.tx() as c:
+        assert busy_line.queue(c, "+92 300 444 5566", "Hina Aslam", "CA_q_1")
+    cb = waiting_for("+923004445566")
+    asked = placed(monkeypatch, ["CA_back_1"])
+
+    full = [new_call(f"CA_full2_{i}") for i in range(5)]
+    assert busy_line.dial_due() == 0 and asked == []           # every line still busy
+    db.run("UPDATE calls SET status = 'ended', ended_at = now() WHERE provider_sid = %s", (full[0]["provider_sid"],))
+    assert busy_line.dial_due() == 1
+    path, data = asked[0]
+    assert path == "Calls" and data["To"] == "+923004445566" and data["From"] == "+922100000000"
+    assert data["Url"] == f"https://api.test.example/api/voice/busy-callback/answer?cb={cb['id']}"
+    assert data["StatusCallback"] == f"https://api.test.example/api/voice/busy-callback/status?cb={cb['id']}"
+    assert data["MachineDetection"] == "DetectMessageEnd"
+    cb = waiting_for("+923004445566")
+    assert cb["status"] == "calling" and cb["attempts"] == 1 and cb["call_sid"] == "CA_back_1"
+    assert busy_line.dial_due() == 0 and len(asked) == 1       # the ringing call back takes the free line
+
+    # they pick up: Fin takes the call, as it does an incoming one
+    answer = {"CallSid": "CA_back_1", "AnsweredBy": "human", "From": "+922100000000", "To": "+923004445566"}
+    r = twilio_post(client, f"/api/voice/busy-callback/answer?cb={cb['id']}", answer)
+    assert r.status_code == 200, r.text
+    assert "<ConversationRelay" in r.text and "calling you back because our lines were busy" in r.text
+    call = db.one_row("SELECT * FROM calls WHERE provider_sid = 'CA_back_1'")
+    assert call["status"] == "live" and call["caller_phone"] == "+923004445566" and call["caller_name"] == "Hina Aslam"
+    assert call["analysis"]["callback"] == "busy"
+    cb = waiting_for("+923004445566")
+    assert cb["status"] == "done" and cb["call_ref"] == call["ref"]
+    # Twilio asking again about the same call gets the same answer
+    assert f'value="{call["ref"]}"' in twilio_post(client, f"/api/voice/busy-callback/answer?cb={cb['id']}", answer).text
+    assert "<Hangup/>" in twilio_post(client, f"/api/voice/busy-callback/answer?cb={cb['id']}", {**answer, "CallSid": "CA_other"}).text
+
+    # Fin knows it is a call back
+    s = fin_voice.CallSession(FakeSocket(), call, {"rules": []})
+    assert "This is a call back" in s.system
+    # the call ending after Fin took it changes nothing
+    r = twilio_post(client, f"/api/voice/busy-callback/status?cb={cb['id']}", {"CallSid": "CA_back_1", "CallStatus": "completed"})
+    assert r.status_code == 204 and waiting_for("+923004445566")["status"] == "done"
+
+
+def test_unanswered_call_backs_go_to_a_person(client, line, monkeypatch):
+    from app.services import busy_line
+    with db.tx() as c:
+        busy_line.queue(c, "+923007778899", None, "CA_q_2")
+    cb = waiting_for("+923007778899")
+    placed(monkeypatch, ["CA_try_1", "CA_try_2", "CA_try_3"])
+    status = f"/api/voice/busy-callback/status?cb={cb['id']}"
+
+    assert busy_line.dial_due() == 1
+    twilio_post(client, status, {"CallSid": "CA_try_1", "CallStatus": "no-answer"})
+    cb = waiting_for("+923007778899")
+    assert cb["status"] == "waiting" and cb["attempts"] == 1
+    assert busy_line.dial_due() == 0                              # a few minutes between tries
+    db.run("UPDATE busy_callbacks SET last_attempt_at = now() - interval '4 minutes' WHERE id = %s", (cb["id"],))
+
+    # a voicemail answers: a short message, and the try counts as not answered
+    assert busy_line.dial_due() == 1
+    r = twilio_post(client, f"/api/voice/busy-callback/answer?cb={cb['id']}", {"CallSid": "CA_try_2", "AnsweredBy": "machine_end_beep"})
+    assert "returning your call" in r.text and "<ConversationRelay" not in r.text
+    twilio_post(client, status, {"CallSid": "CA_try_2", "CallStatus": "completed"})
+    assert waiting_for("+923007778899")["status"] == "waiting"
+    db.run("UPDATE busy_callbacks SET last_attempt_at = now() - interval '4 minutes' WHERE id = %s", (cb["id"],))
+
+    assert busy_line.dial_due() == 1
+    twilio_post(client, status, {"CallSid": "CA_try_3", "CallStatus": "busy"})
+    cb = waiting_for("+923007778899")
+    assert cb["status"] == "handed" and cb["attempts"] == 3
+    msg = db.one_row("SELECT * FROM inbox_messages WHERE id = %s", (cb["inbox_id"],))
+    assert msg["kind"] == "Call back" and msg["name"] == "Caller on +923007778899" and msg["phone"] == "+923007778899"
+    assert "Fin rang 3 times. Their line was busy." in msg["body"] and ["Fin rang back", "3 times"] in msg["facts"]
+    assert db.one_row("SELECT 1 AS x FROM email_log WHERE subject = 'Call back needed: Caller on +923007778899'")
+    assert busy_line.dial_due() == 0
+
+
+def test_call_backs_go_to_a_person_when_fin_is_off_or_no_line_frees(client, line, monkeypatch):
+    from app.services import busy_line, settings_store
+    asked = placed(monkeypatch, [])
+    with db.tx() as c:
+        busy_line.queue(c, "+923001000001", "Ali Raza", "CA_q_3")
+    agent = settings_store.get("agent")
+    settings_store.put("agent", {**agent, "paused_until": "2999-01-01T00:00:00+00:00"}, "test")
+    try:
+        assert busy_line.dial_due() == 0 and asked == []
+    finally:
+        settings_store.put("agent", agent, "test")
+    cb = waiting_for("+923001000001")
+    assert cb["status"] == "handed"
+    assert "Fin was switched off" in db.one_row("SELECT body FROM inbox_messages WHERE id = %s", (cb["inbox_id"],))["body"]
+
+    with db.tx() as c:
+        busy_line.queue(c, "+923001000002", None, "CA_q_4")
+    db.run("UPDATE busy_callbacks SET created_at = now() - interval '31 minutes' WHERE phone = '+923001000002'")
+    assert busy_line.dial_due() == 0 and asked == []
+    cb = waiting_for("+923001000002")
+    assert cb["status"] == "handed"
+    assert "No line came free within half an hour" in db.one_row("SELECT body FROM inbox_messages WHERE id = %s", (cb["inbox_id"],))["body"]
+
+    # a call back Twilio never reported on counts as not answered
+    with db.tx() as c:
+        busy_line.queue(c, "+923001000003", None, "CA_q_5")
+    db.run("""UPDATE busy_callbacks SET status = 'calling', attempts = 3, call_sid = 'CA_lost', last_attempt_at = now() - interval '5 minutes'
+              WHERE phone = '+923001000003'""")
+    busy_line.dial_due()
+    assert waiting_for("+923001000003")["status"] == "handed"
+
+
+def test_caller_who_gets_through_needs_no_call_back(client, line):
+    from app.services import busy_line
+    with db.tx() as c:
+        busy_line.queue(c, "+923001231234", None, "CA_q_6")
+    r = twilio_post(client, "/api/voice/incoming", {"CallSid": "CA_through", "From": "+923001231234"})
+    assert "<ConversationRelay" in r.text
+    assert waiting_for("+923001231234")["status"] == "cancelled"
+    assert busy_line.callable_number("+92 300 123 1234") == "+923001231234"
+    assert busy_line.callable_number("Unknown") == "" and busy_line.callable_number("+266696687") == ""

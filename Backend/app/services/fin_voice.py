@@ -232,6 +232,8 @@ class CallSession:
         self.ref = call["ref"]
         self.t0 = call["started_at"]
         self.system = build_system(agent) + caller_history(call.get("caller_phone") or "")
+        if (call.get("analysis") or {}).get("callback") == "busy":
+            self.system += CALLBACK_CONTEXT
         self.messages: list[dict] = []
         self.transcript: list = list(call["transcript"] or [])
         self.lock = asyncio.Lock()
@@ -702,6 +704,28 @@ async def start(ws: WebSocket, setup: dict) -> "CallSession | None":
         return None
     agent = await asyncio.to_thread(settings_store.get, "agent")
     return await asyncio.to_thread(CallSession, ws, call, agent)
+
+
+CALLBACK_CONTEXT = """
+<call_context>
+This is a call back. The caller rang while every line was busy, heard that you would ring them back, and you have now
+rung them. Your greeting already said who you are and why you are calling, so carry on from what they say.
+</call_context>"""
+
+
+def open_call(c, *, sid: str, caller: str, name: str | None, greeting: str, agent: dict, extra: dict | None = None) -> str:
+    """The live call record Fin works on, for a call Twilio has connected (an incoming call, or a call back that was
+    picked up). Twilio may ask twice for the same call: the first record is used again."""
+    existing = c.execute("SELECT ref FROM calls WHERE provider_sid = %s", (sid,)).fetchone()
+    if existing:
+        return existing["ref"]
+    n = c.execute("SELECT nextval('call_ref_seq') AS n").fetchone()["n"]
+    ref = f"c_{n:04d}"
+    c.execute("""INSERT INTO calls (ref, provider_sid, status, caller_phone, caller_name, agent_version, transcript, analysis)
+                 VALUES (%s, %s, 'live', %s, %s, %s, %s, %s)""",
+              (ref, sid, caller, name, f"Fin, version {agent.get('version', 1)}", db.jsonb([["00:00", "a", greeting]]),
+               db.jsonb({"stage": 0, "mood": 0, "whispers": [], "fields": [], "intents": []} | (extra or {}))))
+    return ref
 
 
 def is_paused() -> bool:

@@ -48,6 +48,7 @@ without its price and reads "Paused". The project form prices each choice from t
 | `app/services/assistant.py` | Fin on the website chat |
 | `app/services/email.py` | Email queue, Resend, delivery webhooks and every email the system sends |
 | `app/services/phone.py` | Twilio REST calls: texts, alert calls, ringing the owner, request signatures |
+| `app/services/busy_line.py` | Every line busy: the caller is promised a call back, and Fin rings them when a line comes free |
 | `migrations/` | `001_schema.sql` tables, `002_seed.sql` reference data, `003_demo.sql` sample data |
 
 ## Phone calls (Twilio)
@@ -58,6 +59,8 @@ without its price and reads "Paused". The project form prices each choice from t
 4. Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER` and `OWNER_PHONE` (where hand-overs and alerts ring).
 
 Fin follows the rules on the dashboard's Agent screen. When a rule says a person should take over, the call is put through to `OWNER_PHONE` during opening hours, and otherwise Fin promises a call back. Pausing Fin sends new calls straight to the owner, or to voicemail when there is no owner phone. Each call's transcript, details and summary appear under Calls.
+
+Fin talks to five callers at once, as the Live screen shows. A sixth caller hears that every line is busy and that Fin will ring them back within 10 minutes, and the Live screen counts who is waiting. Every 30 seconds the server rings the callers who have waited longest, one per free line, from `TWILIO_PHONE_NUMBER`; when they pick up, Fin takes the call as it does an incoming one and knows it is a call back. A voicemail gets a short message. After three tries a few minutes apart, after half an hour without a free line, or when Fin is paused, the call back goes to the inbox for a person and the owner is alerted as chosen in Settings > Alerts. A caller who hid their number is asked to ring again instead. A caller who rings again and gets through is not rung back.
 
 ## Claude
 

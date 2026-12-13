@@ -274,3 +274,22 @@ ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('Owner', 'Staf
 ALTER TABLE orders ALTER COLUMN coordinator SET DEFAULT '';
 ALTER TABLE knowledge_docs ALTER COLUMN updated_by SET DEFAULT '';
 ALTER TABLE knowledge_docs ADD COLUMN IF NOT EXISTS demo boolean NOT NULL DEFAULT false;
+
+-- Callers who rang while every line was busy. Fin rings them back when a line is free (app/services/busy_line.py);
+-- if it can't reach them, the call back goes to the inbox for a person.
+CREATE TABLE IF NOT EXISTS busy_callbacks (
+  id               bigserial PRIMARY KEY,
+  phone            text NOT NULL,                        -- the number to ring, +923001234567
+  name             text,                                 -- known customer name, if any
+  incoming_sid     text UNIQUE,                          -- the call that found every line busy
+  status           text NOT NULL DEFAULT 'waiting'
+                   CHECK (status IN ('waiting', 'calling', 'done', 'handed', 'cancelled')),
+  attempts         integer NOT NULL DEFAULT 0,
+  call_sid         text,                                 -- Fin's latest call back
+  call_ref         text,                                 -- the call record, once the caller picked up
+  last_attempt_at  timestamptz,
+  inbox_id         bigint REFERENCES inbox_messages (id) ON DELETE SET NULL,
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  demo             boolean NOT NULL DEFAULT false
+);
+CREATE INDEX IF NOT EXISTS busy_callbacks_status_idx ON busy_callbacks (status, created_at);

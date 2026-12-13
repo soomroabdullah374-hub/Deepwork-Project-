@@ -243,6 +243,16 @@ def callback_email(conn: Connection, name: str, number: str, when: str, topic: s
           cta_url=s.dashboard_url + "/inbox", rows=[("Phone", number), ("When", when)] + ([("Was", was)] if was else []))
 
 
+def busy_line_email(conn: Connection, name: str, number: str, said: str) -> None:
+    """Fin could not ring back a caller who found every line busy: a person needs to (see services/busy_line.py)."""
+    phone.alert("callback", f"{name} rang while every line was busy and Fin could not reach them. Please call {number}.")
+    if not settings_store.alert_on("callback"):
+        return
+    s = get_settings()
+    queue(conn, kind="Owner: call back needed", to=s.owner_email, ref=None, subject=f"Call back needed: {name}",
+          body=said, cta="Open in inbox", cta_url=s.dashboard_url + "/inbox", rows=[("Phone", number), ("When", "as soon as you can")])
+
+
 def message_email(conn: Connection, name: str, contact: str, topic: str, body: str) -> None:
     s = get_settings()
     queue(conn, kind="Owner: new message", to=s.owner_email, ref=None, subject=f"New message: {name}",

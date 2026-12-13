@@ -1403,6 +1403,7 @@ def live_screen(user: dict = Depends(current_user)):
                               WHERE o.created_at >= %s AND o.status <> 'Cancelled'""", (t0,)).fetchone()["t"]
         replies = [v for v in (_reply_secs(r["analysis"] or {}) for r in c.execute(
             "SELECT analysis FROM calls WHERE started_at >= %s", (t0 - timedelta(days=6),))) if v]
+        waiting = c.execute("SELECT count(*) AS n FROM busy_callbacks WHERE status IN ('waiting', 'calling')").fetchone()["n"]
     calls = []
     for i, r in enumerate(live):
         a = r["analysis"] or {}
@@ -1414,7 +1415,8 @@ def live_screen(user: dict = Depends(current_user)):
             "ini": initials(r["caller_name"]) if r["caller_name"] else "?",
             "topic": fields.get("Service") or ((a.get("intents") or ["Talking to Fin"])[0]),
             "secs": int((now() - r["started_at"]).total_seconds()), "stage": int(a.get("stage", 0)),
-            "sub": (fields.get("Service") or "New caller") + " · " + STAGE_SUB[min(4, int(a.get("stage", 0)))],
+            "sub": (fields.get("Service") or ("Fin rang them back" if a.get("callback") == "busy" else "New caller"))
+                   + " · " + STAGE_SUB[min(4, int(a.get("stage", 0)))],
             "script": script[-8:], "intents": a.get("intents", []),
             "fields": [[k, fields.get(k, "")] for k in ("Service", "Extras", "Name", "Phone", "Payment")],
             "total": a.get("total", "$0"), "mood": float(a.get("mood", 0)),
@@ -1422,7 +1424,7 @@ def live_screen(user: dict = Depends(current_user)):
             "hints": _live_hints(a, fields)})
     free = [f"Last call ended {hhmm(r['ended_at'])}" for r in last]
     typical = sorted(replies)[len(replies) // 2] if replies else 0
-    return {"calls": calls, "free": free,
+    return {"calls": calls, "free": free, "waiting": waiting,
             "today": [[str(today["calls"]), "calls"], [f"{typical:.1f} s" if typical else "–", "typical reply"],
                       [str(today["handed"]), "handed to you"], [money(booked), "booked by phone and web"]],
             "nav": nav_data(user)}

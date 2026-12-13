@@ -7,6 +7,8 @@
   POST /api/voice/voicemail    a voicemail was recorded
   POST /api/voice/recording    the recording of a call Fin answered is ready
   POST /api/voice/status       call status updates for the calls the server placed (alerts, call backs)
+  POST /api/voice/busy-callback/answer   a caller who found every line busy picked up Fin's call back
+  POST /api/voice/busy-callback/status   how that call back ended (ring again later, or hand it to a person)
   POST /api/voice/test-call/status   the Settings test call was answered or ended
   POST /api/voice/test-call/key      the owner pressed a key on the Settings test call
 
@@ -23,7 +25,7 @@ from fastapi.responses import Response
 
 from .. import db
 from ..config import get_settings
-from ..services import agent_setup, callbacks, fin_voice, phone, settings_store
+from ..services import agent_setup, busy_line, callbacks, fin_voice, phone, settings_store
 from ..services import email as mail
 from ..timefmt import hhmm, now
 
@@ -94,23 +96,28 @@ async def incoming(request: Request):
         return twiml(f"<Response>{_voicemail(caller)}</Response>")
 
     greeting = agent.get("greeting") or "Thanks for calling DeepWork. I'm Fin, an automated assistant, and this call may be recorded. How can I help you today?"
-    version = f"Fin, version {agent.get('version', 1)}"
     name = await asyncio.to_thread(_known_name, caller)
 
-    def _insert() -> str:
+    def _answer() -> tuple[str | None, bool]:
+        """The call's record, or None when every line is busy (and whether Fin can ring the caller back)."""
         with db.tx() as c:
             existing = c.execute("SELECT ref FROM calls WHERE provider_sid = %s", (sid,)).fetchone()
-            if existing:
-                return existing["ref"]
-            n = c.execute("SELECT nextval('call_ref_seq') AS n").fetchone()["n"]
-            ref = f"c_{n:04d}"
-            c.execute("""INSERT INTO calls (ref, provider_sid, status, caller_phone, caller_name, agent_version, transcript, analysis)
-                         VALUES (%s, %s, 'live', %s, %s, %s, %s, %s)""",
-                      (ref, sid, caller, name, version, db.jsonb([["00:00", "a", greeting]]),
-                       db.jsonb({"stage": 0, "mood": 0, "whispers": [], "fields": [], "intents": []})))
-            return ref
+            if existing:   # Twilio asked again about the same call
+                return existing["ref"], False
+            if not busy_line.line_free(c):
+                return None, busy_line.queue(c, caller, name, sid)
+            busy_line.got_through(c, caller)
+            return fin_voice.open_call(c, sid=sid, caller=caller, name=name, greeting=greeting, agent=agent), False
 
-    ref = await asyncio.to_thread(_insert)
+    ref, promised = await asyncio.to_thread(_answer)
+    if ref is None:
+        return twiml(f"<Response>{_say(busy_line.BUSY_MESSAGE if promised else busy_line.BUSY_WITHHELD)}<Hangup/></Response>")
+    return _relay(ref, greeting, agent)
+
+
+def _relay(ref: str, greeting: str, agent: dict) -> Response:
+    """Fin takes the call: the recording starts (if RECORD_CALLS is on), then the ConversationRelay session."""
+    s = get_settings()
     after = escape(phone.public_url("/api/voice/after", {"ref": ref}))
     voice = agent_setup.voice_string(agent, s)  # the style and speaking speed chosen on the Agent screen
     voice_attr = f' voice="{escape(voice)}"' if voice else ""
@@ -124,6 +131,34 @@ async def incoming(request: Request):
         f'ttsProvider="{escape(s.voice_tts_provider)}"{voice_attr} interruptible="any" dtmfDetection="true">'
         f'<Parameter name="ref" value="{escape(ref)}"/>'
         f'</ConversationRelay></Connect></Response>')
+
+
+@router.post("/busy-callback/answer")
+async def busy_callback_answer(request: Request, cb: int = 0):
+    """Someone picked up Fin's call back (services/busy_line.py) and Fin takes the call. A voicemail gets a short
+    message instead; Twilio's status update then counts that try as not answered."""
+    p = await signed_form(request)
+    answered_by = p.get("AnsweredBy", "")
+    if answered_by.startswith("machine_end"):
+        return twiml(f"<Response>{_say(busy_line.VOICEMAIL)}<Hangup/></Response>")
+    if answered_by in ("fax", "machine_start"):
+        return twiml("<Response><Hangup/></Response>")
+    agent = await asyncio.to_thread(settings_store.get, "agent")
+    ref = await asyncio.to_thread(busy_line.connect, cb, p.get("CallSid", ""), agent)
+    if not ref:   # not the call back that is ringing (answered already, or handed to a person)
+        return twiml("<Response><Hangup/></Response>")
+    return _relay(ref, busy_line.GREETING, agent)
+
+
+@router.post("/busy-callback/status")
+async def busy_callback_status(request: Request, cb: int = 0):
+    """How Fin's call back ended. One that never reached Fin is tried again later, or handed to a person."""
+    p = await signed_form(request)
+    status = p.get("CallStatus", "")
+    if status in ("completed", "busy", "no-answer", "failed", "canceled"):
+        await asyncio.to_thread(busy_line.ended, cb, p.get("CallSid", ""), status)
+        await asyncio.to_thread(mail.send_pending)
+    return Response(status_code=204)
 
 
 @router.websocket("/relay")
@@ -251,7 +286,7 @@ async def after(request: Request, ref: str = ""):
         data = {}
     if not isinstance(data, dict):
         data = {}
-    call = await asyncio.to_thread(db.one_row, "SELECT ref, status, provider_sid FROM calls WHERE ref = %s", (ref,)) if ref else None
+    call = await asyncio.to_thread(db.one_row, "SELECT ref, status, provider_sid, caller_phone FROM calls WHERE ref = %s", (ref,)) if ref else None
     if call and call["status"] == "live" and p.get("CallSid") == call["provider_sid"]:
         _later(fin_voice.finalize, ref)  # normally the closing socket does this first; this catches a socket that never opened
     if data.get("action") == "transfer" and s.owner_phone and s.twilio_phone_number:
@@ -260,7 +295,8 @@ async def after(request: Request, ref: str = ""):
         return twiml(f'<Response><Dial timeout="25" callerId="{escape(s.twilio_phone_number)}" action="{done}">'
                      f'{escape(s.owner_phone)}</Dial></Response>')
     if data.get("action") == "voicemail":
-        return twiml(f"<Response>{_voicemail(p.get('From', ''))}</Response>")
+        # the caller's number from the call record: on Fin's call back (busy_line.py) "From" is the studio's own number
+        return twiml(f"<Response>{_voicemail((call or {}).get('caller_phone') or p.get('From', ''))}</Response>")
     if p.get("SessionStatus") == "failed" or p.get("ErrorCode"):
         log.warning("call %s: relay ended with %s %s", ref, p.get("SessionStatus"), p.get("ErrorCode"))
         return twiml(f"<Response>{_say('Sorry, something went wrong on our side. Please call back in a few minutes.')}<Hangup/></Response>")
