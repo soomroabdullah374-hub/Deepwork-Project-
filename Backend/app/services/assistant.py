@@ -174,7 +174,7 @@ def rules_answer(q: str) -> dict:
     if has(r"\bdocuments?\b"):
         return {"text": "Yes. You send us your FAQs, price lists or policies as PDFs or Word files, and the chatbot answers only from those.", "src": "Services FAQ", "chips": ["Start this project"]}
     if has(r"start this project|start a project"):
-        return {"text": f"Great. The project form takes about two minutes, and {me} replies within one working day. You can open it below.", "chips": ["Talk to a person"]}
+        return {"text": f"Great. The project form takes about two minutes, and {me} replies within one working day. You can open it below.", "chips": ["Talk to a person"], "start": True}
     if has(r"\bshop|\bstores?\b|e-?commerce|sell online"):
         return {"text": f"Yes. An online store with products, cart, checkout and order emails is {price('WEB-003')} and takes about {span('WEB-003')}." + paused("WEB-003"), "card": card("WEB-003"), "src": "Price list", "chips": ["How do I pay?", "Start this project"]}
     # a question about hosting, domains or servers is not a question about the price of a site

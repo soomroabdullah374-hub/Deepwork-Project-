@@ -190,6 +190,28 @@ def test_offline_answers_follow_the_catalogue(client, auth):
     assert "podcast" in assistant.rules_answer("How much is a podcast edit?")["text"]
 
 
+def test_website_chat_keeps_its_conversation_and_ratings(client):
+    from app import db
+    first = client.post("/api/public/assistant", json={"message": "How much is a website?", "page": "/pricing"}).json()
+    sid = first["session_id"]
+    assert first["card"]["href"] == "SvcBusinessWebsite.dc.html" and first["card"]["color"].startswith("#")
+    # the next question carries on the same conversation; "start a project" hands over to the form
+    nxt = client.post("/api/public/assistant", json={"message": "I want to start a project", "session_id": sid}).json()
+    assert nxt["session_id"] == sid and nxt.get("start") is True
+    try:
+        assert db.one_row("SELECT count(*) AS n FROM chat_messages WHERE session_id = %s", (sid,))["n"] == 4
+        assert db.one_row("SELECT page FROM chat_sessions WHERE id = %s", (sid,))["page"] == "/pricing"
+        # a rating only counts from the conversation it belongs to
+        assert client.post("/api/public/assistant/rate", json={"message_id": nxt["message_id"], "session_id": sid, "value": 1}).json()["ok"]
+        other = "00000000-0000-4000-8000-000000000000"
+        assert not client.post("/api/public/assistant/rate", json={"message_id": first["message_id"], "session_id": other, "value": -1}).json()["ok"]
+        assert db.one_row("SELECT rating FROM chat_messages WHERE id = %s", (nxt["message_id"],))["rating"] == 1
+        assert db.one_row("SELECT rating FROM chat_messages WHERE id = %s", (first["message_id"],))["rating"] is None
+    finally:
+        db.run("DELETE FROM chat_messages WHERE session_id = %s", (sid,))
+        db.run("DELETE FROM chat_sessions WHERE id = %s", (sid,))
+
+
 def test_catalogue_prices_are_written_one_way(client, auth):
     from app.routers.actions import parse_price
     assert parse_price("1200", "$450") == (120000, "$1,200")
