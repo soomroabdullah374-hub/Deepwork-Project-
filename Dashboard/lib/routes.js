@@ -68,6 +68,7 @@ const PAGES = {
   DashAnalytics: ['dashboard', '/analytics'],
   DashEmails: ['dashboard', '/emails'],
   DashSettings: ['dashboard', '/settings'],
+  DashEmailSetup: ['dashboard', '/settings/email'],
 };
 for (const s of SERVICES) PAGES[s.file] = ['site', '/services/' + s.slug];
 

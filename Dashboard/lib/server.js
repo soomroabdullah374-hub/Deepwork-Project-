@@ -10,12 +10,17 @@ export const SESSION_COOKIE = 'dw_session';
 
 /** Fetch /api/screens/<name> for the signed-in user. Sends visitors without a valid session to /login. */
 export async function getScreen(name, params = {}, here = '/') {
+  const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v != null && v !== '').map(([k, v]) => [k, String(v)])).toString();
+  return getApi(`/screens/${name}${qs ? '?' + qs : ''}`, here);
+}
+
+/** Fetch /api<path> for the signed-in user: the data, or { error } with words to show. */
+export async function getApi(path, here = '/') {
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
   if (!token) redirect('/login?next=' + encodeURIComponent(here));
-  const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v != null && v !== '').map(([k, v]) => [k, String(v)])).toString();
   let res;
   try {
-    res = await fetch(`${API_URL}/api/screens/${name}${qs ? '?' + qs : ''}`, {
+    res = await fetch(`${API_URL}/api${path}`, {
       headers: { Authorization: 'Bearer ' + token },
       cache: 'no-store',
     });

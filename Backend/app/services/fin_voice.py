@@ -666,7 +666,7 @@ def what_was_agreed(c, call: dict) -> str:
     o = c.execute("SELECT * FROM orders WHERE number = %s", (call["order_number"],)).fetchone() if call.get("order_number") else None
     if o:
         items = orders.items_for(c, [o["id"]])[o["id"]]
-        out.append(f"You ordered {mail.service_words(items)}, {mail.price_words(items)}. Your order number is {o['number']}.")
+        out.append(f"Your order: {mail.service_words(items)}, {mail.price_words(items)}. The order number is {o['number']}.")
     b = c.execute("SELECT slot_at FROM callbacks WHERE call_ref = %s AND status = 'booked' ORDER BY id DESC LIMIT 1", (call["ref"],)).fetchone()
     if b:
         out.append(f"A person will call you on {callbacks.label(b['slot_at'])}.")

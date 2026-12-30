@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 import pytest
 
 from app import db
-from app.services import assistant, fin_voice
+from app.services import assistant, fin_voice, orders
 
 
 # ---------------------------------------------------------------- fakes
@@ -603,3 +603,48 @@ def test_caller_who_gets_through_needs_no_call_back(client, line):
     assert waiting_for("+923001231234")["status"] == "cancelled"
     assert busy_line.callable_number("+92 300 123 1234") == "+923001231234"
     assert busy_line.callable_number("Unknown") == "" and busy_line.callable_number("+266696687") == ""
+
+
+# ---------------------------------------------------------------- the summary the caller gets by email
+
+def summary_for(ref):
+    return db.one_row("SELECT * FROM email_log WHERE type = 'summary' AND ref = %s", (ref,))
+
+
+def test_caller_gets_what_was_agreed_by_email(client):
+    """The caller's address comes from the order they placed. The words are Claude's note of what was agreed, or, when
+    there is none, what was saved during the call."""
+    call = new_call("CA_sum_1")
+    with db.tx() as c:
+        number = orders.create_order(c, name="Sana Malik", email="sana@example.com", items=[("Landing Page", 45000)], source="Phone",
+                                     call_ref=call["ref"])["number"]
+    db.run("UPDATE calls SET order_number = %s, caller_name = 'Sana Malik', duration_sec = 95, status = 'ended' WHERE ref = %s", (number, call["ref"]))
+    db.run("INSERT INTO callbacks (name, phone, slot_at, status, call_ref) VALUES ('Sana Malik', '+923025554696', now() + interval '2 days', 'booked', %s)", (call["ref"],))
+    fin_voice.email_summary(call["ref"])
+    e = summary_for(call["ref"])
+    assert e["to_email"] == "sana@example.com" and e["subject"].startswith("Your call with Fin, ")
+    assert "Hi Sana, here is what you and Fin agreed on the call." in e["body"]
+    assert f"Your order: Landing Page, $450. The order number is {number}." in e["body"] and "A person will call you on " in e["body"]
+    assert "Reply to this email if anything is wrong." in e["body"]
+
+    noted = new_call("CA_sum_2")
+    db.run("UPDATE calls SET order_number = %s, duration_sec = 95, analysis = %s WHERE ref = %s",
+           (number, db.jsonb({"agreed": "You asked for two photos of the shop front to be used."}), noted["ref"]))
+    fin_voice.email_summary(noted["ref"])
+    assert "two photos of the shop front" in summary_for(noted["ref"])["body"]
+
+
+def test_no_summary_without_an_address_a_talk_or_anything_agreed(client):
+    unknown = new_call("CA_sum_3")
+    db.run("UPDATE calls SET duration_sec = 95 WHERE ref = %s", (unknown["ref"],))
+    fin_voice.email_summary(unknown["ref"])
+    assert summary_for(unknown["ref"]) is None
+    with db.tx() as c:
+        uid = c.execute("INSERT INTO app_users (email, name) VALUES ('sum@example.com', 'Sum') RETURNING id").fetchone()["id"]
+    short, empty = new_call("CA_sum_4"), new_call("CA_sum_5")
+    db.run("UPDATE calls SET user_id = %s, duration_sec = 6, analysis = %s WHERE ref = %s", (uid, db.jsonb({"agreed": "Something."}), short["ref"]))
+    db.run("UPDATE calls SET user_id = %s, duration_sec = 60 WHERE ref = %s", (uid, empty["ref"]))
+    fin_voice.email_summary(short["ref"])
+    fin_voice.email_summary(empty["ref"])
+    assert summary_for(short["ref"]) is None and summary_for(empty["ref"]) is None
+    db.run("DELETE FROM app_users WHERE id = %s", (uid,))

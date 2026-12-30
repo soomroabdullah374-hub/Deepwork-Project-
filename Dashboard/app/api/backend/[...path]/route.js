@@ -29,9 +29,10 @@ async function forward(request, { params }) {
   } catch {
     return Response.json({ detail: 'The DeepWork API is not reachable.' }, { status: 502 });
   }
-  return new Response(await res.arrayBuffer(), {
+  // The body goes through as it arrives, so an answer that comes line by line (the email test) shows up live.
+  return new Response(res.body, {
     status: res.status,
-    headers: { 'Content-Type': res.headers.get('content-type') || 'application/json', 'Cache-Control': 'no-store' },
+    headers: { 'Content-Type': res.headers.get('content-type') || 'application/json', 'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no' },
   });
 }
 

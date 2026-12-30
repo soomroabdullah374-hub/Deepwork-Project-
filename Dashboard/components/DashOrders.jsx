@@ -60,7 +60,7 @@ class Component extends DCLogic {
     const D = S.api || this.props.data || {};
     const B = D.B || [];
     const selId = S.sel === undefined ? ((B.find((b) => b[3] === 'Needs review') || B[0] || [])[0] || null) : S.sel;
-    const P = { Phone: 'M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7', Website: 'M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20M2 12h20M12 2a15 15 0 0 1 0 20', Email: 'M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM22 6l-10 7L2 6', All: 'M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z' };
+    const P = { Phone: 'M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7', Website: 'M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20M2 12h20M12 2a15 15 0 0 1 0 20', App: 'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2', Email: 'M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM22 6l-10 7L2 6', All: 'M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z' };
     const ORDER = ['New', 'Confirmed', 'In progress', 'In review', 'Delivered'];
     const NEXT = { 'New': 'Confirmed', 'Needs review': 'Confirmed', 'Confirmed': 'In progress', 'In progress': 'In review', 'In review': 'Delivered' };
     const T = { 'New': ['#E4EEF7', '#38668F', '#7FA6CC'], 'Needs review': ['#FBF3DF', '#7A5C0E', '#D9B45A'], 'Confirmed': ['#EEF3E8', '#5A6B44', '#A9BC90'], 'In progress': ['#FBEDE6', '#8A3E22', '#E8926F'], 'In review': ['#F3EEF8', '#5E4A7A', '#B5A3CC'], 'Delivered': ['#5A6B44', '#FFFFFF', '#5A6B44'], 'Cancelled': ['#EFEDE6', '#5E5D59', '#C9C7BE'] };
@@ -81,7 +81,7 @@ class Component extends DCLogic {
       const isSel = id === selId, isChk = !!S.chk[id];
       const ini = cust.split(' ').filter(Boolean).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
       const avatar = (sz) => 'width:' + sz + 'px;height:' + sz + 'px;border-radius:' + Math.round(sz / 3.2) + 'px;flex:none;display:flex;align-items:center;justify-content:center;font-size:' + (sz > 30 ? 13 : 11) + 'px;font-weight:600;background:' + T[st][0] + ';color:' + T[st][1];
-      return { id, cust, status: st, src, srcLower: src.toLowerCase(), srcIcon: P[src], when, review: st === 'Needs review', reviewText: why || '', byPhone: src === 'Phone', notPhone: src !== 'Phone',
+      return { id, cust, status: st, src, srcLower: src.toLowerCase(), srcIcon: P[src], when, review: st === 'Needs review', reviewText: why || '', byPhone: src === 'Phone' || (src === 'App' && !!x.call), notPhone: !(src === 'Phone' || (src === 'App' && !!x.call)),
         ini, short: id.replace(/^DW-\d{4}-/, '#'), svc: items.map((i) => i[0]).join(', '), age: ageOf(hrs),
         ageDot: 'width:7px;height:7px;border-radius:50%;flex:none;background:' + ageColor(hrs, st),
         tags: items.slice(0, 3).map(([n]) => ({ name: n, style: 'height:20px;padding:0 7px;border-radius:6px;font-size:11px;font-weight:500;line-height:20px;white-space:nowrap;background:' + (SVC[n] ? SVC[n][0] : '#5E5D59') + '14;color:' + (SVC[n] ? SVC[n][0] : '#5E5D59') })),
@@ -150,7 +150,7 @@ class Component extends DCLogic {
           dot: 'width:8px;height:8px;border-radius:50%;background:' + T[k][2] }; }),
       hasFilter: !!S.f || S.src !== 'All' || !!S.q, all: () => this.setState({ f: null, src: 'All', q: '' }),
       q: S.q, setQ: (e) => this.setState({ q: e.target.value }),
-      srcs: ['All', 'Phone', 'Website', 'Email'].map((s) => { const on = S.src === s; return { label: s, icon: P[s], sel: String(on), pick: () => this.setState({ src: s }),
+      srcs: ['All', 'App', 'Phone', 'Website', 'Email'].map((s) => { const on = S.src === s; return { label: s, icon: P[s], sel: String(on), pick: () => this.setState({ src: s }),
         style: 'display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 11px;border-radius:10px;cursor:pointer;font-size:13px;font-weight:600;transition:all .15s;border:1px solid ' + (on ? '#141413' : '#E8E6DC') + ';background:' + (on ? '#141413' : '#FFFFFF') + ';color:' + (on ? '#FAF9F5' : '#5E5D59') }; }),
       rows, empty: rows.length === 0, shown: rows.length + ' of ' + all.length + ' shown', cols,
       head: D.head || '', avgDays: D.avg_days || 'not known yet', boardNote: 'Drag a card to another column to move it. Showing the ' + all.length + ' most recent orders.',

@@ -122,7 +122,7 @@ class Component extends DCLogic {
         meterFill: 'display:block;height:100%;border-radius:2px;width:' + (t.m * 100) + '%;background:' + (d ? '#788C5D' : t.mc) }; });
 
     const TONE = { 'New': ['#E4EEF7', '#38668F'], 'Needs review': ['#FBF3DF', '#7A5C0E'], 'Confirmed': ['#EEF3E8', '#5A6B44'], 'In progress': ['#EEF3E8', '#5A6B44'], 'In review': ['#F3EEF8', '#5E4A7A'], 'Delivered': ['#EEF3E8', '#5A6B44'], 'Cancelled': ['#EFEDE6', '#5E5D59'] };
-    const SRC = { Phone: P.call, Website: P.web, Email: P.mail };
+    const SRC = { Phone: P.call, Website: P.web, App: 'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2', Email: P.mail };
     const AVC = ['#F1B49C', '#C9DAEA', '#D6E0C8', '#E8D9F0', '#F3E2B8'];
     const latest = ((D.latest || {}).rows || [    ]).map(([cust, id, svc, status, total, src], i) => ({ cust, id, svc, status, total, src, srcIcon: SRC[src], ini: cust.split(' ').filter(Boolean).map((w) => w[0]).join('').slice(0, 2).toUpperCase(),
       href: 'DashOrders.dc.html?order=' + encodeURIComponent(id),

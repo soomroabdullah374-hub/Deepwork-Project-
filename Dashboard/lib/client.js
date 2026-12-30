@@ -34,11 +34,40 @@ export async function api(method, path, body) {
     throw new ApiError('No connection. Check your internet and try again.', 0);
   }
   const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw refused(res, data);
+  return data;
+}
+
+/** The error to show for a refused request. An expired session goes to the sign-in page. */
+function refused(res, data) {
   if (res.status === 401 && typeof window !== 'undefined') {
     window.location.href = '/login?expired=1&next=' + encodeURIComponent(window.location.pathname + window.location.search);
   }
-  if (!res.ok) throw new ApiError(detail(data, res.status), res.status);
-  return data;
+  return new ApiError(detail(data, res.status), res.status);
+}
+
+/** Like api('POST', ...), for an answer that comes one JSON object a line: onLine gets each one as it arrives. */
+export async function stream(path, body, onLine, signal) {
+  const init = { method: 'POST', headers: { 'X-Requested-With': 'deepwork', 'Content-Type': 'application/json' }, cache: 'no-store', body: JSON.stringify(body), signal };
+  let res;
+  try {
+    res = await fetch('/api/backend' + path, init);
+  } catch (e) {
+    if (e.name === 'AbortError') throw e;
+    throw new ApiError('No connection. Check your internet and try again.', 0);
+  }
+  if (!res.ok || !res.body) throw refused(res, await res.json().catch(() => ({})));
+  const reader = res.body.getReader();
+  const text = new TextDecoder();
+  let rest = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    rest += done ? text.decode() : text.decode(value, { stream: true });
+    const lines = rest.split('\n');
+    rest = done ? '' : lines.pop();
+    for (const line of lines) if (line.trim()) onLine(JSON.parse(line));
+    if (done) return;
+  }
 }
 
 /** Fresh data for a screen, e.g. screen('orders'). */

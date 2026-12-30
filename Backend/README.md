@@ -1,6 +1,6 @@
 # DeepWork backend
 
-Python API for the DeepWork website (`Webapp/`) and the owner dashboard (`Dashboard/`). It stores everything in Postgres (Neon), answers website chat and phone calls with Claude, sends email with Resend, and takes calls with Twilio.
+Python API for the DeepWork website (`Webapp/`) and the owner dashboard (`Dashboard/`). It stores everything in Postgres (Neon), answers website chat and phone calls with Claude, sends email from a Gmail account (or Resend), and takes calls with Twilio.
 
 ## Run it
 
@@ -24,7 +24,7 @@ The API works without any outside service keys:
 | Missing key | What happens |
 |---|---|
 | `ANTHROPIC_API_KEY` | The website assistant uses built-in answers. Fin does not answer calls; calls go to the owner's phone or to voicemail. |
-| `RESEND_API_KEY` | Emails are saved in the log as Queued and go out once a key is added. |
+| No email account | Emails are saved in the log as Queued and go out once you connect a Google account (dashboard, Settings > Email sending). |
 | `TWILIO_*` | No phone line, no text messages, no call alerts. |
 
 ## Prices on the website
@@ -44,9 +44,13 @@ without its price and reads "Paused". The project form prices each choice from t
 | `app/routers/screens.py` | Read-only data for each dashboard screen, in the shapes the screens were designed with |
 | `app/routers/actions.py` | Everything the dashboard changes: orders, escalations, inbox replies, knowledge base, catalogue, Fin's settings, website text, team and alerts |
 | `app/routers/voice.py` | Twilio webhooks and the ConversationRelay WebSocket |
+| `app/routers/mail_setup.py` | The dashboard's email setup screen: the live test, saving and removing the account |
 | `app/services/fin_voice.py` | Fin on the phone: the conversation with Claude, its tools (price list, orders, call backs, hand-over), the live view and the call summary |
 | `app/services/assistant.py` | Fin on the website chat |
-| `app/services/email.py` | Email queue, Resend, delivery webhooks and every email the system sends |
+| `app/services/email.py` | Email queue, sending, delivery webhooks and every email the system sends |
+| `app/services/mail_account.py` | The Google account emails go out from: the test, the encrypted app password, the daily limit |
+| `app/services/email_types.py` | The 11 kinds of email and their words, as the setup screen previews them |
+| `app/services/app_link.py` | "Send me the app link": the store links and who gets them |
 | `app/services/phone.py` | Twilio REST calls: texts, alert calls, ringing the owner, request signatures |
 | `app/services/activity.py` | "Happening now" on the website's About page: recent calls, orders and call backs, without naming customers |
 | `app/services/busy_line.py` | Every line busy: the caller is promised a call back, and Fin rings them when a line comes free |
@@ -67,9 +71,24 @@ Fin talks to five callers at once, as the Live screen shows. A sixth caller hear
 
 The website assistant and Fin use `claude-opus-5-5` at `low` effort, so replies stay quick. Server-side fallbacks are on (`ANTHROPIC_FALLBACKS=true`): if Claude declines a request, a fallback model answers instead. Set it to `false` to turn that off.
 
-## Email (Resend)
+## Email
 
-Verify your sending domain in Resend and set `EMAIL_FROM` to an address on it. For delivery updates in the Emails screen, add a webhook in Resend to `https://YOUR-API/api/webhooks/resend` (events: sent, delivered, bounced, complained, delivery delayed) and put its signing secret in `RESEND_WEBHOOK_SECRET`.
+Emails go out from one Google account. The owner connects it in the dashboard under Settings > Email sending: a Gmail
+or Google Workspace address and an [app password](https://myaccount.google.com/apppasswords). The screen signs in,
+sends a test and only then saves. The password is stored encrypted with a key made from `SECRET_KEY`, so when
+`SECRET_KEY` changes the app password has to be entered again.
+
+- The same screen turns each of the 11 kinds of email on or off. Three of them go to the team; who gets those is set in
+  Settings > Alerts.
+- A normal Gmail account sends about 500 emails in 24 hours. Past 400 the dashboard warns the team and team emails wait,
+  so customers' emails still go out. At 500 everything waits until there is room again.
+- When Google refuses the account, emails wait and the dashboard says what Google answered.
+- The server needs to reach `smtp.gmail.com` on port 587 or 465. Some hosts close both on free plans.
+- Every email is in the Email log. Gmail reports that it accepted an email, not that it was opened or delivered.
+
+Resend works as well: set `RESEND_API_KEY` and `EMAIL_FROM`. It is used only while no Google account is connected. For
+delivery updates, add a webhook in Resend to `https://YOUR-API/api/webhooks/resend` (events: sent, delivered, bounced,
+complained, delivery delayed) and put its signing secret in `RESEND_WEBHOOK_SECRET`.
 
 ## Tests
 

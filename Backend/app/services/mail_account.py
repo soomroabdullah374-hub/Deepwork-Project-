@@ -272,7 +272,8 @@ def test(acc: dict, to: str, subject: str, text: str, html: str):
             yield lap()
             smtp.starttls(context=_context())
             smtp.ehlo()
-        yield lap()
+        tls = getattr(smtp.sock, "version", lambda: None)() or ""   # "TLSv1.3"
+        yield lap() | {"tls": tls.replace("TLSv", "TLS ")}
         smtp.login(acc["address"], acc["password"])
         yield lap()
         m = make_message(acc, to, subject, text, html)
