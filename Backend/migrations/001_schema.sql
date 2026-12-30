@@ -293,3 +293,110 @@ CREATE TABLE IF NOT EXISTS busy_callbacks (
   demo             boolean NOT NULL DEFAULT false
 );
 CREATE INDEX IF NOT EXISTS busy_callbacks_status_idx ON busy_callbacks (status, created_at);
+
+-- ---------------------------------------------------------------- the phone app, Gmail and calls in the app
+
+-- Which email of the setup screen's list this is (confirm, receipt, ...) and what sent it (gmail or resend).
+ALTER TABLE email_log ADD COLUMN IF NOT EXISTS type text NOT NULL DEFAULT '';
+ALTER TABLE email_log ADD COLUMN IF NOT EXISTS provider text NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS email_log_provider_idx ON email_log (provider, sent_at);
+
+-- People who signed in to the DeepWork app (customers; the team signs in to the dashboard through "users").
+CREATE TABLE IF NOT EXISTS app_users (
+  id               bigserial PRIMARY KEY,
+  email            text NOT NULL UNIQUE,                 -- lower case; proven by a code or by Google
+  name             text NOT NULL DEFAULT '',             -- what Fin calls them
+  business         text NOT NULL DEFAULT '',
+  phone            text NOT NULL DEFAULT '',             -- only if they gave one, for a normal phone call back
+  google_sub       text UNIQUE,                          -- their Google account, if they used it
+  settings         jsonb NOT NULL DEFAULT '{}'::jsonb,   -- language, speaking speed, captions, recordings, updates, news
+  updates_seen_at  timestamptz NOT NULL DEFAULT now(),   -- order updates seen up to here (the dot on the bell)
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  last_seen_at     timestamptz NOT NULL DEFAULT now(),
+  demo             boolean NOT NULL DEFAULT false
+);
+
+-- One row per phone that is signed in. Only a hash of the token is kept, so the table can't be used to sign in.
+CREATE TABLE IF NOT EXISTS app_sessions (
+  id               bigserial PRIMARY KEY,
+  user_id          bigint NOT NULL REFERENCES app_users (id) ON DELETE CASCADE,
+  token_hash       text NOT NULL UNIQUE,
+  device           text NOT NULL DEFAULT '',
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  last_used_at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS app_sessions_user_idx ON app_sessions (user_id);
+
+-- Six-digit codes sent by email to sign in (hashed, ten minutes, a few tries).
+CREATE TABLE IF NOT EXISTS app_codes (
+  id               bigserial PRIMARY KEY,
+  email            text NOT NULL,
+  code_hash        text NOT NULL,
+  tries            integer NOT NULL DEFAULT 0,
+  used             boolean NOT NULL DEFAULT false,
+  expires_at       timestamptz NOT NULL,
+  created_at       timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS app_codes_email_idx ON app_codes (email, created_at DESC);
+
+-- "Continue with Google" in progress: from the tap in the app, through Google, back to the app.
+CREATE TABLE IF NOT EXISTS app_google (
+  state_hash       text PRIMARY KEY,
+  challenge        text NOT NULL,                        -- SHA-256 of a secret only this phone has
+  return_to        text NOT NULL,                        -- the app's own link, for example deepwork://auth
+  code_hash        text UNIQUE,                          -- set once Google said yes; swapped for a session once
+  user_id          bigint REFERENCES app_users (id) ON DELETE CASCADE,
+  created_at       timestamptz NOT NULL DEFAULT now()
+);
+
+-- Where to send notifications: one row per phone.
+CREATE TABLE IF NOT EXISTS app_push (
+  token            text PRIMARY KEY,                     -- ExponentPushToken[...]
+  user_id          bigint NOT NULL REFERENCES app_users (id) ON DELETE CASCADE,
+  platform         text NOT NULL DEFAULT '',
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  updated_at       timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS app_push_user_idx ON app_push (user_id);
+
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS user_id bigint REFERENCES app_users (id) ON DELETE SET NULL;
+ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_source_check;
+ALTER TABLE orders ADD CONSTRAINT orders_source_check CHECK (source IN ('Phone', 'Website', 'Email', 'App'));
+CREATE INDEX IF NOT EXISTS orders_user_idx ON orders (user_id) WHERE user_id IS NOT NULL;
+
+ALTER TABLE calls ADD COLUMN IF NOT EXISTS user_id bigint REFERENCES app_users (id) ON DELETE SET NULL;
+ALTER TABLE calls ADD COLUMN IF NOT EXISTS channel text NOT NULL DEFAULT 'phone';      -- phone, or app
+ALTER TABLE calls ADD COLUMN IF NOT EXISTS draft jsonb NOT NULL DEFAULT '{}'::jsonb;   -- the order Fin wrote down in the app, until it is sent
+ALTER TABLE calls ADD COLUMN IF NOT EXISTS rating smallint;                            -- 1 to 5 stars, given in the app
+CREATE INDEX IF NOT EXISTS calls_user_idx ON calls (user_id, started_at DESC) WHERE user_id IS NOT NULL;
+
+-- The sound of calls made in the app (calls on the phone line stay with the phone provider). Deleted after 30 days,
+-- or when the caller deletes it.
+CREATE TABLE IF NOT EXISTS call_audio (
+  call_ref         text PRIMARY KEY,
+  mp3              bytea NOT NULL,
+  secs             integer NOT NULL DEFAULT 0,
+  created_at       timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE callbacks ADD COLUMN IF NOT EXISTS user_id bigint REFERENCES app_users (id) ON DELETE SET NULL;
+ALTER TABLE callbacks ADD COLUMN IF NOT EXISTS email text;
+ALTER TABLE callbacks ADD COLUMN IF NOT EXISTS call_ref text;                          -- booked during this call
+ALTER TABLE callbacks ADD COLUMN IF NOT EXISTS way text NOT NULL DEFAULT 'phone';      -- phone, or app
+ALTER TABLE callbacks ADD COLUMN IF NOT EXISTS note text NOT NULL DEFAULT '';
+ALTER TABLE callbacks ADD COLUMN IF NOT EXISTS emailed_at timestamptz;                 -- the reminder email an hour before
+ALTER TABLE callbacks ADD COLUMN IF NOT EXISTS pushed_at timestamptz;                  -- the app's reminder 15 minutes before
+CREATE INDEX IF NOT EXISTS callbacks_user_idx ON callbacks (user_id, slot_at) WHERE user_id IS NOT NULL;
+
+-- App download links people asked the website for, so nobody can be flooded with them.
+CREATE TABLE IF NOT EXISTS app_links (
+  id               bigserial PRIMARY KEY,
+  sent_to          text NOT NULL,                        -- an email address or a phone number
+  way              text NOT NULL CHECK (way IN ('email', 'text')),
+  created_at       timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS app_links_sent_idx ON app_links (sent_to, created_at);
+
+ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS user_id bigint REFERENCES app_users (id) ON DELETE CASCADE;
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS extra jsonb;                        -- the card or button under a reply, in the app
+CREATE INDEX IF NOT EXISTS chat_sessions_user_idx ON chat_sessions (user_id) WHERE user_id IS NOT NULL;

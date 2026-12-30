@@ -58,7 +58,7 @@ def _move(c, number: str, to: str, actor: str) -> dict | None:
     if not before:
         return None
     o = orders.move(c, number, to, actor)
-    if before["status"] != to:
+    if orders.STAGE[to] > orders.STAGE[before["status"]]:   # a step back (a card dropped by mistake) is not news
         mail.status_email(c, o)
     return o
 
@@ -79,8 +79,10 @@ def update_order(number: str, body: OrderPatch, tasks: BackgroundTasks, user: di
             if body.status == "Cancelled":
                 _event(c, o["id"], "Cancelled: " + body.reason.strip(), user["name"])
         if body.paid is not None and body.paid != o["paid_state"]:
-            c.execute("UPDATE orders SET paid_state = %s, updated_at = now() WHERE id = %s", (body.paid, o["id"]))
+            was = o["paid_state"]
+            o = c.execute("UPDATE orders SET paid_state = %s, updated_at = now() WHERE id = %s RETURNING *", (body.paid, o["id"])).fetchone()
             _event(c, o["id"], ["Marked as not paid", "Deposit received", "Paid in full"][body.paid], user["name"])
+            mail.receipt_email(c, o, was)
         if body.note and body.note.strip():
             _event(c, o["id"], body.note.strip(), user["name"])
     tasks.add_task(mail.send_pending)
@@ -119,7 +121,7 @@ class OrderIn(BaseModel):
     def _blank(cls, v):
         return None if isinstance(v, str) and not v.strip() else v
     phone: str = Field(default="", max_length=40)
-    source: Literal["Phone", "Website", "Email"] = "Email"
+    source: Literal["Phone", "Website", "Email", "App"] = "Email"
     items: list[ItemIn] = Field(min_length=1, max_length=30)
 
 
@@ -729,7 +731,7 @@ def retry_email(eid: str, tasks: BackgroundTasks, user: dict = Depends(current_u
         e = _email_row(c, eid)
         c.execute(f"UPDATE email_log SET {_SEND_AGAIN} WHERE id = %s", (e["id"],))
     tasks.add_task(mail.send_pending)
-    return {"ok": True, "sending": get_settings().email_enabled}
+    return {"ok": True, "sending": mail.enabled()}
 
 
 class FixIn(BaseModel):
@@ -746,7 +748,7 @@ def resend_email(eid: str, body: FixIn, tasks: BackgroundTasks, user: dict = Dep
         if e["ref"] and e["kind"].startswith("Customer"):
             c.execute("UPDATE orders SET email = %s WHERE number = %s AND lower(coalesce(email, '')) = lower(%s)", (to, e["ref"], e["to_email"]))
     tasks.add_task(mail.send_pending)
-    return {"ok": True, "sending": get_settings().email_enabled}
+    return {"ok": True, "sending": mail.enabled()}
 
 
 # ---------------------------------------------------------------- calls

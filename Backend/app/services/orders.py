@@ -1,4 +1,5 @@
 """Orders: numbering, creation, status changes and the public tracking view."""
+import re
 from datetime import date
 
 from psycopg import Connection
@@ -12,7 +13,8 @@ STATUSES = ["New", "Needs review", "Confirmed", "In progress", "In review", "Del
 # Stage on the tracking page: 0 received, 1 confirmed, 2 being made, 3 ready for review, 4 delivered
 STAGE = {"New": 0, "Needs review": 0, "Confirmed": 1, "In progress": 2, "In review": 3, "Delivered": 4, "Cancelled": 0}
 HEADLINE = ["We have your order", "Your order is confirmed", "We are building it", "Ready for your review", "Delivered"]
-VIA = {"Phone": "Phone call with Fin", "Website": "Web request", "Email": "Email"}
+VIA = {"Phone": "Phone call with Fin", "Website": "Web request", "Email": "Email", "App": "The DeepWork app"}
+NO_NAME = {"Phone caller", "App customer"}   # orders whose customer never said a name
 
 
 def money(cents: int | None) -> str:
@@ -41,19 +43,20 @@ def review_reason(items: list[tuple[str, int | None]], rush: bool = False, conn:
 
 def create_order(conn: Connection, *, name: str, source: str, items: list[tuple[str, int | None]], email: str | None = None,
                  phone: str | None = None, business: str | None = None, brief: dict | None = None, call_ref: str | None = None,
-                 force_review: str = "", rush: bool = False, actor: str = "Fin") -> dict:
+                 force_review: str = "", rush: bool = False, actor: str = "Fin", user_id: int | None = None) -> dict:
     number = next_number(conn)
     reason = force_review or review_reason(items, rush, conn)
     status = "Needs review" if reason else "New"
     # the owner looks after new orders; the confirmation email and the tracking page name them
     row = conn.execute(
-        """INSERT INTO orders (number, customer_name, email, phone, business, source, status, review_reason, call_ref, brief, coordinator)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *""",
-        (number, name, email, phone, business, source, status, reason, call_ref, db.jsonb(brief or {}), settings_store.owner_name(conn)),
+        """INSERT INTO orders (number, customer_name, email, phone, business, source, status, review_reason, call_ref, brief, coordinator, user_id)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *""",
+        (number, name, email, phone, business, source, status, reason, call_ref, db.jsonb(brief or {}), settings_store.owner_name(conn), user_id),
     ).fetchone()
     for i, (iname, cents) in enumerate(items):
         conn.execute("INSERT INTO order_items (order_id, position, name, price_cents) VALUES (%s, %s, %s, %s)", (row["id"], i, iname, cents))
-    created_text = {"Phone": "Order taken by Fin on a phone call", "Website": "Request sent through the website", "Email": "Order received by email"}[source]
+    created_text = {"Phone": "Order taken by Fin on a phone call", "Website": "Request sent through the website", "Email": "Order received by email",
+                    "App": "Order taken by Fin on a call in the app" if call_ref else "Request sent through the app"}[source]
     conn.execute("INSERT INTO order_events (order_id, kind, to_status, text, actor) VALUES (%s, 'created', %s, %s, %s)",
                  (row["id"], status, created_text, actor))
     if reason:
@@ -103,7 +106,21 @@ def move(conn: Connection, number: str, to_status: str, actor: str) -> dict | No
 
 
 def first_name(name: str) -> str:
-    return (name or "").strip().split(" ")[0] or "there"
+    name = (name or "").strip()
+    return "there" if name in NO_NAME else name.split(" ")[0] or "there"
+
+
+LINK = re.compile(r"https://[^\s<>\"']+")
+
+
+def latest_link(conn: Connection, order_id: int) -> str | None:
+    """The newest https link the team put in a note on this order: the first version to review, or the finished files."""
+    for r in conn.execute("SELECT text FROM order_events WHERE order_id = %s AND kind = 'note' AND actor <> 'Fin' ORDER BY created_at DESC, id DESC",
+                          (order_id,)):
+        m = LINK.search(r["text"])
+        if m:
+            return m.group(0).rstrip(".,;:!?)")
+    return None
 
 
 def _updated_label(dt) -> str:

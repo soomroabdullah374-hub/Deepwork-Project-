@@ -74,6 +74,7 @@ def recent() -> list[dict]:
             if r["kind"] == "created":
                 text = (f"Fin took an order for {what} on the phone" if r["source"] == "Phone"
                         else f"A request for {what} came in online" if r["source"] == "Website"
+                        else f"An order for {what} came in through the app" if r["source"] == "App"
                         else f"An order for {what} came in by email")
             elif r["to_status"] == "Confirmed":
                 text = f"{who} confirmed an order for {what}" if who else f"An order for {what} was confirmed"
@@ -82,7 +83,7 @@ def recent() -> list[dict]:
             out.append((r["created_at"], "order", text))
         for r in c.execute("""SELECT created_at, slot_at, source FROM callbacks WHERE created_at >= %s AND status <> 'cancelled'
                               ORDER BY created_at DESC LIMIT %s""", (since, LIMIT)).fetchall():
-            by_fin = r["source"] in ("assistant", "phone")
+            by_fin = r["source"] in ("assistant", "phone", "app-call")
             out.append((r["created_at"], "callback",
                         ("Fin booked a call back for " if by_fin else "A call back was booked for ") + _when(r["slot_at"])))
     out.sort(key=lambda e: e[0], reverse=True)

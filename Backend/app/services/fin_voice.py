@@ -112,6 +112,7 @@ SUMMARY_SCHEMA = {
     "properties": {
         "title": {"type": "string"},
         "summary": {"type": "string"},
+        "agreed": {"type": "string"},
         "topics": {"type": "array", "items": {"type": "string"}},
         "caller_name": {"type": "string"},
         "mood": {"type": "array", "items": {"type": "integer"}},
@@ -126,13 +127,14 @@ SUMMARY_SCHEMA = {
             "text": {"type": "string"}, "detail": {"type": "string"}, "at": {"type": "string"}, "ok": {"type": "boolean"}},
             "required": ["text", "detail", "at", "ok"], "additionalProperties": False}},
     },
-    "required": ["title", "summary", "topics", "caller_name", "mood", "facts", "chapters", "pins", "checks"],
+    "required": ["title", "summary", "agreed", "topics", "caller_name", "mood", "facts", "chapters", "pins", "checks"],
     "additionalProperties": False,
 }
 SUMMARY_PROMPT = """You review phone calls answered by Fin, the AI phone assistant of the DeepWork studio, for the studio's dashboard.
 From the transcript, return:
 - title: 2 to 5 words on what the call was about, like "Podcast edit and SEO audit".
 - summary: one or two plain sentences on what happened and how it ended.
+- agreed: one to three short sentences written to the caller ("You asked about a landing page. Fin quoted $450."), with what they asked for, any price Fin gave and what happens next. It goes to the caller by email, so nothing about their mood or about the studio's own notes.
 - topics: up to 3 short topic words, like "Pricing", "Timeline", "Order", "Complaint".
 - caller_name: the caller's name if they gave it, else an empty string.
 - mood: 3 to 6 numbers from -2 (upset) to 2 (pleased), the caller's mood from start to end.
@@ -539,7 +541,7 @@ class CallSession:
         self.order_number = o["number"]
         self.caller_name = customer_name.strip() or self.caller_name
         self.stage = 4
-        mail.send_pending()
+        mail.send_soon()
         extra = " A person will review it and confirm within one working day." if o["status"] == "Needs review" else ""
         return f"Placed as {o['number']}, total {orders.money(total)}.{extra}" + (" A confirmation email is on its way." if email else "")
 
@@ -549,14 +551,14 @@ class CallSession:
         except ValueError:
             return "The date must look like 2026-12-01."
         try:
-            out = callbacks.book(name=name, phone=self._number(phone), day=day, hhmm=time.strip(), topic=topic, source="phone")
+            out = callbacks.book(name=name, phone=self._number(phone), day=day, hhmm=time.strip(), topic=topic, source="phone", call_ref=self.ref)
         except callbacks.SlotTaken:
             return "That time is already taken. Offer the caller another time."
         except callbacks.BadSlot as e:
             return str(e)
         self.callback_when = out["when"]
         self.caller_name = name.strip() or self.caller_name
-        mail.send_pending()
+        mail.send_soon()
         return f"Booked for {out['when']}. The team will call {self._number(phone)}."
 
     def tool_note_unanswered(self, question: str) -> str:
@@ -598,7 +600,7 @@ class CallSession:
             c.execute("UPDATE calls SET escalation_ref = %s WHERE ref = %s", (ref, self.ref))
             mail.escalation_email(c, esc)
         self.escalation_ref = ref
-        mail.send_pending()
+        mail.send_soon()
         if can_transfer:
             self.handoff = {"action": "transfer", "esc": ref}
             return "Transferring after your next sentence. Tell the caller you are connecting them to a person now."
@@ -650,6 +652,39 @@ def finalize(ref: str, transcript: list | None = None, lat: list | None = None, 
         _summarize(ref, transcript, lat or [], dur)
     except Exception:
         log.exception("call %s: summary failed", ref)
+        return
+    email_summary(ref)
+
+
+def what_was_agreed(c, call: dict) -> str:
+    """The call in a sentence or three, written to the caller. From the notes Claude made after the call, or, without
+    them, from what was saved: the order, the call back, the hand-over. Empty when there is nothing to say."""
+    said = ((call.get("analysis") or {}).get("agreed") or "").strip()
+    if said:
+        return said
+    out = []
+    o = c.execute("SELECT * FROM orders WHERE number = %s", (call["order_number"],)).fetchone() if call.get("order_number") else None
+    if o:
+        items = orders.items_for(c, [o["id"]])[o["id"]]
+        out.append(f"You ordered {mail.service_words(items)}, {mail.price_words(items)}. Your order number is {o['number']}.")
+    b = c.execute("SELECT slot_at FROM callbacks WHERE call_ref = %s AND status = 'booked' ORDER BY id DESC LIMIT 1", (call["ref"],)).fetchone()
+    if b:
+        out.append(f"A person will call you on {callbacks.label(b['slot_at'])}.")
+    if call.get("escalation_ref"):
+        out.append("You asked for a person, and the team has your request.")
+    return " ".join(out)
+
+
+def email_summary(ref: str) -> None:
+    """Send the caller what was agreed, when we know their address (they signed in to the app, or gave it to Fin)."""
+    with db.tx() as c:
+        r = c.execute("""SELECT c.*, coalesce(u.email, o.email) AS email
+                         FROM calls c LEFT JOIN app_users u ON u.id = c.user_id LEFT JOIN orders o ON o.number = c.order_number
+                         WHERE c.ref = %s""", (ref,)).fetchone()
+        if not (r and r["email"]) or r["duration_sec"] < 15:
+            return
+        mail.summary_email(c, r["email"], r, what_was_agreed(c, r))
+    mail.send_soon()
 
 
 def _summarize(ref: str, transcript: list, lat: list, dur: int) -> None:
@@ -685,7 +720,7 @@ def _summarize(ref: str, transcript: list, lat: list, dur: int) -> None:
         "pins": [[p["label"], p["at"], PIN_COLORS[i % len(PIN_COLORS)]] for i, p in enumerate(d.get("pins", [])[:5])],
         "chapters": [[ch["name"], ch["at"]] for ch in d.get("chapters", [])[:7]],
         "checks": [[k["text"], k["detail"], k["at"], bool(k["ok"])] for k in d.get("checks", [])[:7]],
-        "ribbon": ribbon, "lat": lat[:24],
+        "ribbon": ribbon, "lat": lat[:24], "agreed": " ".join(d.get("agreed", "").split())[:600],
     }
     facts = [[f["label"], f["value"], f["at"]] for f in d.get("facts", [])[:12]]
     db.run("""UPDATE calls SET title = %s, summary = %s, topics = %s, sentiment = %s, facts = %s,

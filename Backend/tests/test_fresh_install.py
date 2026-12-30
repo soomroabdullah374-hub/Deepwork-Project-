@@ -123,7 +123,7 @@ def test_new_orders_name_the_owner_and_follow_the_large_order_rule(client, auth)
         settings_store.put("agent", saved, "test")
 
 
-def test_the_website_and_emails_give_the_studio_number(client, auth, settings):
+def test_the_website_gives_the_studio_number_and_emails_the_app(client, auth, settings):
     from app.services import email as mail
     from app.services import settings_store
     saved = settings_store.get("website")
@@ -133,10 +133,10 @@ def test_the_website_and_emails_give_the_studio_number(client, auth, settings):
         settings.twilio_phone_number = "+922134567890"
         assert client.get("/api/public/site").json()["phone"] == "+92 21 3456 7890"   # the number Fin answers
         assert client.get("/api/screens/website", headers=auth).json()["LIVE"]["phone"] == "+92 21 3456 7890"
-        assert "Call +92 21 3456 7890 at any hour." in mail.render_html("Hello", "Text")
+        footer = mail.render_html("Hello", "Text")
+        assert "Talk to Fin at any hour" in footer and "/get-app" in footer and "+92" not in footer   # calls happen in the app
         settings_store.put("website", saved | {"phone": "+92 300 1112223"}, "test")   # set on the Website screen
         assert client.get("/api/public/site").json()["phone"] == "+92 300 1112223"
-        assert "Call +92 300 1112223 at any hour." in mail.render_html("Hello", "Text")
         assert client.get("/api/screens/website", headers=auth).json()["host"] == "localhost:3000"
         assert settings_store.pretty_phone("+923005550101") == "+92 300 555 0101" and settings_store.pretty_phone("+14155550100") == "+14155550100"
     finally:

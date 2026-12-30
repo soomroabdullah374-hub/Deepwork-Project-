@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 
 from . import db
 from .config import get_settings
-from .routers import actions, auth, public, screens, voice, webhooks
+from .routers import actions, auth, mail_setup, public, screens, voice, webhooks
 from .security import hash_password
 from .services import email as mail
 from .services import busy_line, callbacks, fin_voice, visits
@@ -32,14 +32,15 @@ def ensure_owner() -> None:
 
 
 async def email_worker() -> None:
-    """Every 30 seconds: send queued emails, text callers whose call back is an hour away and ring back callers who
-    found every line busy. Every 10 minutes: close calls whose connection dropped. Daily: forget website visits older
-    than 400 days."""
+    """Every 30 seconds: send queued emails (and at 7 pm the daily summary), remind people whose call back is an hour
+    away and ring back callers who found every line busy. Every 10 minutes: close calls whose connection dropped.
+    Daily: forget website visits older than 400 days."""
     n = 0
     while True:
         try:
-            await asyncio.to_thread(mail.send_pending)
             await asyncio.to_thread(callbacks.send_reminders)
+            await asyncio.to_thread(mail.daily_summary)
+            await asyncio.to_thread(mail.send_pending)
             await asyncio.to_thread(busy_line.dial_due)
             if n % 20 == 0:
                 await asyncio.to_thread(fin_voice.close_stale_calls)
@@ -64,7 +65,7 @@ async def lifespan(app: FastAPI):
     if s.secret_key == "change-me" or len(s.secret_key) < 32:
         log.warning("SECRET_KEY is not set to a long random string. Set it before going live.")
     log.info("Claude replies: %s · Email: %s · Phone: %s", "on" if s.llm_enabled else "off (rule-based answers)",
-             "on" if s.email_enabled else "off (emails are queued)", "on" if s.voice_enabled else "off")
+             "on" if not missing and mail.enabled() else "off (emails are queued)", "on" if s.voice_enabled else "off")
     yield
     task.cancel()
     db.close_pool()
@@ -91,12 +92,13 @@ async def validation_error(request: Request, exc: RequestValidationError):
 def health():
     db.one_row("SELECT 1 AS ok")
     s = get_settings()
-    return {"ok": True, "llm": s.llm_enabled, "email": s.email_enabled, "voice": s.voice_enabled}
+    return {"ok": True, "llm": s.llm_enabled, "email": mail.enabled(), "voice": s.voice_enabled}
 
 
 app.include_router(public.router)
 app.include_router(auth.router)
 app.include_router(screens.router)
 app.include_router(actions.router)
+app.include_router(mail_setup.router)
 app.include_router(webhooks.router)
 app.include_router(voice.router)

@@ -33,11 +33,13 @@ class Settings(BaseSettings):
     anthropic_effort: str = "low"           # chat replies should be quick
     anthropic_fallbacks: bool = True        # server-side fallback model when a request is declined
 
-    # Email (Resend). Without a key, emails are saved as "Queued" and sent once a key is added.
+    # Email. The dashboard connects a Gmail account (Settings > Email sending). A Resend key is the other way to send;
+    # with neither, emails are saved as "Queued" and go out once one of them is set up.
     resend_api_key: str = ""
     resend_webhook_secret: str = ""
     email_from: str = "DeepWork <orders@deepwork.example>"
     owner_email: str = "owner@deepwork.example"
+    smtp_host: str = "smtp.gmail.com"       # the account itself is set up in the dashboard: Settings > Email sending
     contact_email: str = "hello@deepwork.example.com"   # the address the website shows to customers
 
     # Phone (Twilio Voice with ConversationRelay)
@@ -53,6 +55,11 @@ class Settings(BaseSettings):
     voice_calm: str = ""
     voice_language: str = "en-US"
     record_calls: bool = True               # keep a recording of each call Fin answers (the greeting must say so)
+
+    # The phone app: where it is downloaded (empty until it is in a store) and the link scheme that opens it
+    app_store_url: str = ""
+    play_store_url: str = ""
+    app_scheme: str = "deepwork"
 
     # Business rules
     auto_order_limit_cents: int = 500_000   # orders above $5,000 need a person
@@ -76,10 +83,6 @@ class Settings(BaseSettings):
     @property
     def llm_enabled(self) -> bool:
         return bool(self.anthropic_api_key)
-
-    @property
-    def email_enabled(self) -> bool:
-        return bool(self.resend_api_key)
 
     @property
     def voice_enabled(self) -> bool:

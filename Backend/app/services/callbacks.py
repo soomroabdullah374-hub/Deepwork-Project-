@@ -68,9 +68,17 @@ def booking_key(callback_id: int) -> str:
     return hmac.new(get_settings().secret_key.encode(), f"callback:{callback_id}".encode(), hashlib.sha256).hexdigest()[:32]
 
 
-def _texts(c, name: str, when: str, topic: str, source: str, was: str | None = None) -> tuple[list, list, str]:
+IN_APP = "In the DeepWork app"   # shown where a phone number would be, for a call that rings in the app
+BOOKED_BY = {"phone": "Fin, on a call", "app": "The DeepWork app", "app-call": "Fin, on a call in the app"}
+
+
+def _texts(c, name: str, when: str, topic: str, source: str, was: str | None = None, way: str = "phone", note: str = "") -> tuple[list, list, str]:
     """The inbox message's facts, the replies drafted for the owner, and the caller's initials."""
-    facts = [["About", topic or "Not given"], ["Booked by", "Website" if source != "phone" else "Fin, on a call"], ["Wants", when]]
+    facts = [["About", topic or "Not given"], ["Booked by", BOOKED_BY.get(source, "Website")], ["Wants", when]]
+    if way == "app":
+        facts.append(["Call them", IN_APP])
+    if note:
+        facts.append(["Note", note])
     if was:
         facts.append(["Was", was])
     ini = "".join(w[0] for w in name.split()[:2]).upper() or "?"
@@ -84,38 +92,56 @@ def _texts(c, name: str, when: str, topic: str, source: str, was: str | None = N
     return facts, replies, ini
 
 
+def _body(when: str, topic: str, note: str, was: str | None = None) -> str:
+    said = f"Moved their call back to {when} (was {was})." if was else f"Asked for a call back on {when}."
+    return said + (f" Topic: {topic}." if topic else "") + (f" {note.strip()}" if note.strip() else "")
+
+
 def book(*, name: str, phone: str, day: date, hhmm: str, topic: str = "", source: str = "website",
-         replaces: int | None = None, key: str = "") -> dict:
+         replaces: int | None = None, key: str = "", email: str | None = None, user_id: int | None = None,
+         way: str = "phone", note: str = "", call_ref: str | None = None) -> dict:
     """Book a call back. With `replaces` and its key (from the earlier booking's answer), that booking moves to the
-    new time instead, so the team still has one call to make."""
+    new time instead, so the team still has one call to make. way "app": it rings in the DeepWork app of `user_id`,
+    so no phone number is needed. With an email address, the confirmation and a reminder go there."""
     slot = _check(day, hhmm)
     when = label(slot)
     digits = re.sub(r"\D", "", phone)
-    if len(digits) < 10:
+    if way == "app":
+        if not user_id:
+            raise BadSlot("Sign in to the app to book a call in the app.")
+        phone = phone if len(digits) >= 10 else ""
+    elif len(digits) < 10:
         raise BadSlot("Enter a phone number with at least 10 digits.")
     name = (name or "").strip() or ANON
+    phone, note = phone.strip(), " ".join((note or "").split())
     if replaces and key and hmac.compare_digest(str(key), booking_key(replaces)):
-        moved = _move(replaces, name=name, number=phone.strip(), slot=slot, when=when, topic=topic, source=source)
+        moved = _move(replaces, name=name, number=phone, slot=slot, when=when, topic=topic, source=source, way=way, note=note)
         if moved:
             return moved
+    contact = IN_APP if way == "app" else phone
     try:
         with db.tx() as c:
-            facts, replies, ini = _texts(c, name, when, topic, source)
-            inbox = c.execute(
-                """INSERT INTO inbox_messages (kind, name, phone, contact, body, facts, replies, data)
-                   VALUES ('Call back', %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
-                (name, phone.strip(), phone.strip(), f"Asked for a call back on {when}." + (f" Topic: {topic}." if topic else ""),
-                 db.jsonb(facts), db.jsonb(replies), db.jsonb({"ini": ini, "call": True, "slot": slot.isoformat()}))).fetchone()
+            facts, replies, ini = _texts(c, name, when, topic, source, way=way, note=note)
             row = c.execute(
-                "INSERT INTO callbacks (name, phone, topic, slot_at, source, inbox_id) VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
-                (name, phone.strip(), topic, slot, source, inbox["id"])).fetchone()
-            mail.callback_email(c, name, phone.strip(), when, topic)
+                """INSERT INTO callbacks (name, phone, topic, slot_at, source, email, user_id, way, note, call_ref)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                (name, phone, topic, slot, source, email, user_id, way, note, call_ref)).fetchone()
+            inbox = c.execute(
+                """INSERT INTO inbox_messages (kind, name, phone, email, contact, body, facts, replies, data)
+                   VALUES ('Call back', %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                (name, phone or None, email, contact, _body(when, topic, note), db.jsonb(facts), db.jsonb(replies),
+                 db.jsonb({"ini": ini, "call": True, "slot": slot.isoformat(), "way": way, "callback_id": row["id"]}))).fetchone()
+            c.execute("UPDATE callbacks SET inbox_id = %s WHERE id = %s", (inbox["id"], row["id"]))
+            mail.callback_email(c, name, contact, when, topic)
+            if email:
+                mail.callback_booked_email(c, email, "" if name == ANON else name, when, settings_store.owner_name(c))
     except errors.UniqueViolation:
         raise SlotTaken("That time was just booked. Please pick another.")
     return {"id": row["id"], "when": when, "slot": local(slot).strftime("%Y-%m-%d %H:%M"), "key": booking_key(row["id"])}
 
 
-def _move(cid: int, *, name: str, number: str, slot: datetime, when: str, topic: str, source: str) -> dict | None:
+def _move(cid: int, *, name: str, number: str, slot: datetime, when: str, topic: str, source: str, way: str = "phone",
+          note: str = "") -> dict | None:
     """Move a booking that is still to come: the same booking and the same inbox message, back on the open list.
     None when there is nothing to move (the call happened, or the team cancelled it): the caller then books afresh."""
     try:
@@ -127,32 +153,59 @@ def _move(cid: int, *, name: str, number: str, slot: datetime, when: str, topic:
             if name == ANON:
                 name = old["name"]
             was = label(old["slot_at"])
-            c.execute("UPDATE callbacks SET slot_at = %s, topic = %s, phone = %s, name = %s, reminded_at = NULL WHERE id = %s",
-                      (slot, topic, number, name, cid))
+            contact = IN_APP if way == "app" else number
+            c.execute("""UPDATE callbacks SET slot_at = %s, topic = %s, phone = %s, name = %s, way = %s, note = %s, created_at = now(),
+                                reminded_at = NULL, emailed_at = NULL, pushed_at = NULL WHERE id = %s""",
+                      (slot, topic, number, name, way, note, cid))
             if old["inbox_id"]:
-                facts, replies, ini = _texts(c, name, when, topic, source, was)
+                facts, replies, ini = _texts(c, name, when, topic, source, was, way, note)
                 c.execute(
                     """UPDATE inbox_messages SET name = %s, phone = %s, contact = %s, body = %s, facts = %s, replies = %s,
                               data = data || %s, status = 'open', handled_at = NULL, handled_by = NULL
                        WHERE id = %s""",
-                    (name, number, number, f"Moved their call back to {when} (was {was})." + (f" Topic: {topic}." if topic else ""),
-                     db.jsonb(facts), db.jsonb(replies), db.jsonb({"ini": ini, "slot": slot.isoformat()}), old["inbox_id"]))
-            mail.callback_email(c, name, number, when, topic, was=was)
+                    (name, number or None, contact, _body(when, topic, note, was), db.jsonb(facts), db.jsonb(replies),
+                     db.jsonb({"ini": ini, "slot": slot.isoformat(), "way": way, "callback_id": cid}), old["inbox_id"]))
+            mail.callback_email(c, name, contact, when, topic, was=was)
+            if old["email"]:
+                mail.callback_booked_email(c, old["email"], "" if name == ANON else name, when, settings_store.owner_name(c))
     except errors.UniqueViolation:
         raise SlotTaken("That time was just booked. Please pick another.")
     return {"id": cid, "when": when, "slot": local(slot).strftime("%Y-%m-%d %H:%M"), "key": booking_key(cid), "moved": True}
 
 
+HOUR = timedelta(minutes=65)     # "You will get a reminder one hour before"
+
+
 def send_reminders() -> int:
+    """Remind people of the call back they booked: by email an hour before (when we know their address) and by text.
+    Bookings made inside that window get no reminder: they were just told the time."""
+    return email_reminders() + text_reminders()
+
+
+def email_reminders() -> int:
+    rows = db.all_rows("""SELECT id FROM callbacks WHERE status = 'booked' AND email IS NOT NULL AND emailed_at IS NULL AND NOT demo
+                          AND slot_at > now() AND slot_at <= now() + %s AND created_at < slot_at - %s ORDER BY slot_at LIMIT 20""", (HOUR, HOUR))
+    sent = 0
+    for r in rows:
+        with db.tx() as c:
+            # claim it first, so two workers never write to the same person twice
+            b = c.execute("UPDATE callbacks SET emailed_at = now() WHERE id = %s AND emailed_at IS NULL RETURNING *", (r["id"],)).fetchone()
+            if b:
+                mail.callback_reminder_email(c, b["email"], "" if b["name"] == ANON else b["name"], f"{local(b['slot_at']):%H:%M}",
+                                             settings_store.owner_name(c))
+                sent += 1
+    return sent
+
+
+def text_reminders() -> int:
     """Text each caller before their call back, once: the hour before ("You'll get a text the hour before"), or 15
-    minutes before for times booked in the chat, which promises that. Bookings made inside that window get no
-    reminder: they were just told the time. Without Twilio, nothing is sent."""
+    minutes before for times booked in the chat, which promises that. Without Twilio, nothing is sent."""
     if not phone.sms_enabled():
         return 0
     rows = db.all_rows(
         """SELECT id, name, phone, slot_at FROM (
              SELECT *, CASE WHEN source = 'assistant' THEN interval '15 minutes' ELSE interval '65 minutes' END AS lead
-             FROM callbacks WHERE status = 'booked' AND reminded_at IS NULL AND NOT demo AND slot_at > now()) b
+             FROM callbacks WHERE status = 'booked' AND way = 'phone' AND reminded_at IS NULL AND NOT demo AND slot_at > now()) b
            WHERE slot_at <= now() + lead AND created_at < slot_at - lead
            ORDER BY slot_at LIMIT 20""")
     sent = 0

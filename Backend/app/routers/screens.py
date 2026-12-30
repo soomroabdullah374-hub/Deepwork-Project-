@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from .. import db
 from ..config import get_settings
 from ..deps import current_user
-from ..services import agent_setup, insights, knowledge, settings_store, visits
+from ..services import agent_setup, insights, knowledge, mail_account, settings_store, visits
 from ..services import email as mail
 from ..services.orders import money
 from ..timefmt import (MONTHS, ago_label, tz, day_month, day_offset, days_ago_list, hhmm, hours_since, local, local_midnight,
@@ -174,6 +174,16 @@ def top_data(c, user: dict, counts: dict) -> dict:
                           AND created_at > %s ORDER BY created_at DESC LIMIT 3""", (week,)):
         what = f"is retrying (attempt {r['attempts']} of 5)" if r["status"] == "Retrying" else "bounced"
         note("mail", f"{r['kind']}" + (f" for {r['ref']}" if r["ref"] else "") + f" {what}", r["created_at"], "DashEmails.dc.html", "See log", 2)
+    account = settings_store.get(mail_account.KEY, c)
+    if account.get("problem"):
+        note("mail", f"Emails are waiting. {account['problem']}", datetime.fromisoformat(account["problem_at"]), "DashEmailSetup.dc.html", "Fix it", 1)
+    elif account.get("address"):
+        used = mail_account.sent_24h(c)
+        if used >= mail_account.WARN_AT:
+            nth = c.execute("""SELECT sent_at FROM email_log WHERE provider = 'gmail' AND sent_at > now() - interval '24 hours'
+                               ORDER BY sent_at LIMIT 1 OFFSET %s""", (mail_account.WARN_AT - 1,)).fetchone()
+            note("mail", f"{used} of about {mail_account.LIMIT} emails sent today. Customers' emails go first, emails to the team wait.",
+                 nth["sent_at"], "DashEmailSetup.dc.html", "See sending", 1)
     for r in c.execute("""SELECT question, asked, created_at FROM knowledge_gaps WHERE status = 'open' AND asked >= 2
                           ORDER BY asked DESC LIMIT 2"""):
         note("book", f'Fin could not answer "{r["question"]}" {r["asked"]} times', r["created_at"], "DashKnowledge.dc.html", "Add an answer", 2)
@@ -278,17 +288,20 @@ def order_tuples(c, where: str = "status <> 'Cancelled'", params: tuple = (), li
         log = []
         for ev in events[r["id"]]:
             if ev["kind"] == "created":
-                who = "Fin, on a phone call" if r["source"] == "Phone" else ("Website form" if r["source"] == "Website" else ev["actor"])
+                who = ("Fin, on a phone call" if r["source"] == "Phone" else "Website form" if r["source"] == "Website" else
+                       ("Fin, on a call in the app" if r["call_ref"] else "The DeepWork app") if r["source"] == "App" else ev["actor"])
                 log.append([ev["created_at"], 0, {"text": "Order created", "who": who}])
             elif ev["kind"] == "status" and ev["from_status"]:
                 log.append([ev["created_at"], 2 + ev["id"], {"text": f"Moved from {ev['from_status']} to {ev['to_status']}", "who": ev["actor"]}])
             else:
                 log.append([ev["created_at"], 2 + ev["id"], {"text": ev["text"], "who": ev["actor"]}])
         for m in mails[r["number"]]:
-            if m["kind"].startswith("Customer"):
-                text = "Confirmation emailed to the customer" if m["status"] in ("Sent", "Delivered") else f"Confirmation email {m['status'].lower()}"
+            what = {"Customer confirmation": "Confirmation", "Customer update": "Update", "Customer receipt": "Receipt"}.get(m["kind"])
+            gone = m["status"] in ("Sent", "Delivered")
+            if what:
+                text = f"{what} emailed to the customer" if gone else f"{what} email {m['status'].lower()}"
             else:
-                text = "Owner alert sent to the team" if m["status"] in ("Sent", "Delivered") else f"Owner alert {m['status'].lower()}"
+                text = "Owner alert sent to the team" if gone else f"Owner alert {m['status'].lower()}"
             log.append([m["created_at"], 1, {"text": text, "who": "Automatic"}])
         # newest first; within one moment: what people did, then emails, then "Order created"
         log.sort(key=lambda x: (x[0], x[1]), reverse=True)
@@ -966,7 +979,8 @@ def settings_screen(user: dict = Depends(current_user)):
             "alerts": b.get("alerts") or settings_store.DEFAULT_BUSINESS["alerts"],
             "roles": [t["role"] for t in team], "invites": invites}
     s = get_settings()
-    return {"BASE": base, "team": team, "email": {"from": s.email_from, "owner": s.owner_email, "enabled": s.email_enabled},
+    return {"BASE": base, "team": team, "email": {"from": s.email_from, "owner": s.owner_email, "enabled": mail.enabled()},
+            "mail": mail_account.view(),
             "phone": {"enabled": s.voice_enabled, "alerts": s.phone_alerts_enabled, "number": s.twilio_phone_number,
                       "owner_phone": s.owner_phone, "test": _phone_test(s.owner_phone)},
             "me": user, "nav": nav_data(user)}
@@ -974,12 +988,13 @@ def settings_screen(user: dict = Depends(current_user)):
 
 # ---------------------------------------------------------------- emails
 
-def _email_events(r: dict, enabled: bool) -> list:
-    """What happened to one email, oldest first: [text, time, kind] (kind picks the dot colour)."""
+def _email_events(r: dict, enabled: bool, held: bool = False) -> list:
+    """What happened to one email, oldest first: [text, time, kind] (kind picks the dot colour). `held`: emails to
+    the team are waiting today, because the Google account is close to its daily limit."""
     t = lambda x: hhmm(x) if x else ""
     ev = [["Queued", t(r["created_at"]), "ok"]]
     if r["sent_at"]:
-        ev.append(["Sent", t(r["sent_at"]), "ok"])
+        ev.append(["Accepted by Google" if r["provider"] == "gmail" else "Sent", t(r["sent_at"]), "done" if r["provider"] == "gmail" else "ok"])
     st, err = r["status"], (r["last_error"] or "").rstrip(".")
     if st == "Delivered":
         ev.append(["Delivered to inbox", t(r["delivered_at"] or r["sent_at"]), "done"])
@@ -994,17 +1009,19 @@ def _email_events(r: dict, enabled: bool) -> list:
         else:
             ev.append(["Next automatic try: any moment now", "", "next"])
     elif st == "Queued":
-        ev.append(["Waiting to send" if enabled else "Waiting: sending starts once a Resend key is added", "", "next"])
+        ev.append(["Waiting: sending starts once an email account is connected" if not enabled else
+                   "Waiting: customers' emails go first today" if held and r["kind"].startswith("Owner") else
+                   f"Waiting. {err}" if err else "Waiting to send", "", "next"])
     return ev
 
 
 @router.get("/emails")
 def emails_screen(user: dict = Depends(current_user)):
     rows = db.all_rows("SELECT * FROM email_log ORDER BY created_at DESC LIMIT 200")
-    enabled = get_settings().email_enabled
+    enabled, held = mail.enabled(), mail.team_held()
     R = [[f"e{r['id']}", when_label(r["created_at"]), r["kind"], r["to_email"], r["ref"] or "", r["status"], r["subject"], r["body"],
-          r["cta"], r["id"], r["attempts"], r["last_error"] or "", _email_events(r, enabled), r["demo"]] for r in rows]
-    return {"R": R, "enabled": enabled, "nav": nav_data(user)}
+          r["cta"], r["id"], r["attempts"], r["last_error"] or "", _email_events(r, enabled, held), r["demo"]] for r in rows]
+    return {"R": R, "enabled": enabled, "mail": mail_account.view(), "nav": nav_data(user)}
 
 
 # ---------------------------------------------------------------- overview, mobile, analytics
@@ -1020,7 +1037,7 @@ def _daily(c, days: int) -> dict:
     escs = c.execute("SELECT created_at FROM escalations WHERE created_at >= %s", (start,)).fetchall()
     idx = {d: i for i, d in enumerate(dates)}
     out = {"dates": dates, "calls": [0] * days, "orders": [0] * days, "booked": [0] * days, "esc": [0] * days, "missed": [0] * days,
-           "phone": [0] * days, "web": [0] * days, "email": [0] * days}
+           "phone": [0] * days, "web": [0] * days, "email": [0] * days, "app": [0] * days}
     for r in calls:
         i = idx.get(local(r["started_at"]).date())
         if i is not None:
@@ -1032,7 +1049,7 @@ def _daily(c, days: int) -> dict:
         if i is not None:
             out["orders"][i] += 1
             out["booked"][i] += dollars(r["v"])
-            out[{"Phone": "phone", "Website": "web", "Email": "email"}[r["source"]]][i] += 1
+            out[{"Phone": "phone", "Website": "web", "Email": "email", "App": "app"}[r["source"]]][i] += 1
     for r in escs:
         i = idx.get(local(r["created_at"]).date())
         if i is not None:
@@ -1075,7 +1092,7 @@ def overview_screen(user: dict = Depends(current_user)):
                 recent.append([r["created_at"], ["order", f"{money(r['v'])} order flagged for review" if not r["review_reason"].startswith("Includes") else f"Quote request from {r['customer_name']}",
                                                  f"{r['number']} · {r['customer_name'] if not r['review_reason'].startswith('Includes') else str(r['n_items']) + ' services'}", "#FBF3DF", "#7A5C0E"]])
             else:
-                via = "by phone" if r["source"] == "Phone" else ("on the website" if r["source"] == "Website" else "by email")
+                via = {"Phone": "by phone", "Website": "on the website", "App": "in the app"}.get(r["source"], "by email")
                 recent.append([r["created_at"], ["order", f"{r['customer_name']} ordered {via}", f"{money(r['v'])} · {r['number']}", "#FBEDE6", "#8A3E22"]])
         for r in c.execute("SELECT * FROM escalations ORDER BY created_at DESC LIMIT 3"):
             recent.append([r["created_at"], ["esc", f"{r['customer_name']} escalated: {r['reason'].lower()}", (r["data"] or {}).get("order_label", "").split(" · ")[0] or r["rule"], "#FBEDE9", "#9E2F1F"]])
@@ -1093,7 +1110,8 @@ def overview_screen(user: dict = Depends(current_user)):
     K = [
         {"label": "Calls today", "v": n_calls, "unit": f"answered {n_calls - missed} · missed {missed}", "d": _signed(n_calls - d["calls"][-2]),
          "tone": "g" if n_calls >= d["calls"][-2] else "n", "s": d["calls"], "foot": f"avg {round(sum(d['calls']) / 14)} a day"},
-        {"label": "Orders today", "v": n_orders, "unit": f"{by.get('Phone', 0)} by phone · {by.get('Website', 0) + by.get('Email', 0)} on the web",
+        {"label": "Orders today", "v": n_orders, "unit": f"{by.get('Phone', 0)} by phone · " + (f"{by['App']} in the app · " if by.get("App") else "") +
+         f"{by.get('Website', 0) + by.get('Email', 0)} on the web",
          "d": _signed(n_orders - d["orders"][-2]), "tone": "g" if n_orders > d["orders"][-2] else "n", "s": d["orders"], "foot": f"{sum(d['orders'])} in 14 days"},
         {"label": "Booked today", "v": booked, "money": True, "unit": f"avg ${avg_order:,} an order", "d": pct_delta(booked, avg_booked),
          "tone": "g" if booked >= avg_booked else "n", "s": d["booked"], "foot": f"best ${max(d['booked']):,}"},
@@ -1115,7 +1133,7 @@ def overview_screen(user: dict = Depends(current_user)):
         elif r["status"] == "Needs review":
             title, sub = f"{r['customer_name']}, {money(r['v'])} flagged", r["review_reason"]
         else:
-            title = f"{r['customer_name']} ordered " + ("by phone" if r["source"] == "Phone" else "online") + f", {money(r['v'])}"
+            title = f"{r['customer_name']} ordered " + {"Phone": "by phone", "App": "in the app"}.get(r["source"], "online") + f", {money(r['v'])}"
             sub = f"{r['number']}."
         EV.append({"h": round(t.hour + t.minute / 60, 2), "k": "order", "t": f"{t:%H:%M}", "title": title, "sub": sub})
     for r in esc_today:
@@ -1334,16 +1352,17 @@ def _range(c, days: int) -> dict:
           LEFT JOIN order_items i ON i.order_id = o.id
          WHERE o.created_at >= %s AND o.status <> 'Cancelled' GROUP BY o.source""", (start,)).fetchall()}
     SR = [[label, src[k]["n"] if k in src else 0, dollars(src[k]["v"]) if k in src else 0, col]
-          for k, label, col in (("Phone", "Phone, through Fin", "#B5532F"), ("Website", "Website form", "#38668F"), ("Email", "Email", "#C99A2E"))]
+          for k, label, col in (("Phone", "Phone, through Fin", "#B5532F"), ("App", "The DeepWork app", "#5E4A7A"), ("Website", "Website form", "#38668F"),
+                                ("Email", "Email", "#C99A2E")) if k != "App" or k in src]
     avg = {k: dollars(r["v"]) / r["n"] for k, r in src.items() if r["n"]}
     if not avg:
         src_note = "No orders in this period yet."
     elif len(avg) == 1:
         k = next(iter(avg))
-        src_note = f"Every order came {({'Phone': 'by phone', 'Website': 'through the website', 'Email': 'by email'})[k]}: ${round(avg[k]):,} each on average."
+        src_note = f"Every order came {({'Phone': 'by phone', 'Website': 'through the website', 'Email': 'by email', 'App': 'through the app'})[k]}: ${round(avg[k]):,} each on average."
     else:
         k = max(avg, key=avg.get)
-        src_note = f"{({'Phone': 'Phone', 'Website': 'Website', 'Email': 'Email'})[k]} orders are worth the most on average: ${round(avg[k]):,} each."
+        src_note = f"{k} orders are worth the most on average: ${round(avg[k]):,} each."
 
     # What Fin is worth
     minutes = sum(r["duration_sec"] or 0 for r in now_calls) / 60

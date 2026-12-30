@@ -508,7 +508,7 @@ def test_email_resend_retry_and_what_happened(client, auth, settings, monkeypatc
     settings.resend_api_key = ""
     r = client.post(f"/api/emails/e{eid}/resend", json={"to": "nadia@example.com"}, headers=auth)
     assert r.json() == {"ok": True, "sending": False}
-    assert row(eid) == ("Queued", "nadia@example.com", ["Queued", "Waiting: sending starts once a Resend key is added"])
+    assert row(eid) == ("Queued", "nadia@example.com", ["Queued", "Waiting: sending starts once an email account is connected"])
     assert client.post(f"/api/emails/e{eid}/resend", json={"to": "not an address"}, headers=auth).status_code == 422
 
     # with a key it goes out, and Resend's delivery event marks it delivered
@@ -522,7 +522,7 @@ def test_email_resend_retry_and_what_happened(client, auth, settings, monkeypatc
     settings.resend_api_key = ""
     client.post(f"/api/emails/e{eid}/resend", json={"to": "nadia.k@example.com"}, headers=auth)
     mail.apply_webhook({"type": "email.bounced", "data": {"email_id": "msg_nadia@example.com", "bounce": {"message": "Old"}}})
-    assert row(eid) == ("Queued", "nadia.k@example.com", ["Queued", "Waiting: sending starts once a Resend key is added"])
+    assert row(eid) == ("Queued", "nadia.k@example.com", ["Queued", "Waiting: sending starts once an email account is connected"])
     settings.resend_api_key = "re_test"
 
     # an address Resend refuses fails at once; a server error is tried again later

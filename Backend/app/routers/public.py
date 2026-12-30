@@ -9,7 +9,7 @@ from pydantic import BaseModel, EmailStr, Field, ValidationError
 from .. import db
 from ..config import get_settings
 from ..deps import chat_limit, forms_limit, lookup_limit, visit_limit
-from ..services import activity, assistant, callbacks, orders, settings_store, visits
+from ..services import activity, app_link, assistant, callbacks, orders, settings_store, visits
 from ..services import email as mail
 from ..timefmt import day_month, local, mmss, now, tz, WEEKDAYS, MONTHS
 
@@ -191,6 +191,21 @@ def book_callback(body: CallbackBooking, tasks: BackgroundTasks):
     return out
 
 
+class AppLinkIn(BaseModel):
+    to: str = Field(min_length=3, max_length=200)   # an email address or a phone number
+
+
+@router.post("/app-link", dependencies=[Depends(forms_limit)])
+def send_app_link(body: AppLinkIn, tasks: BackgroundTasks):
+    """"Send me the link" in the get-the-app dialog."""
+    try:
+        out = app_link.send(body.to)
+    except app_link.CantSend as e:
+        raise HTTPException(e.code, str(e))
+    tasks.add_task(mail.send_pending)
+    return out
+
+
 class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=1000)
     session_id: str | None = None
@@ -248,7 +263,7 @@ def site_settings(response: Response):
         "phone": settings_store.public_phone(w), "live_calls": live, "answering": fin_answering(), "owner": settings_store.owner_first_name(),
         "ownerName": settings_store.owner_name(), "email": get_settings().contact_email,
         "hours": settings_store.business_days(), "tz": zone, "tzLabel": now().astimezone(tz()).tzname() or zone,
-        "services": site_services()}
+        "services": site_services(), "app": app_link.stores()}
 
 
 def site_services() -> list[dict]:

@@ -12,7 +12,7 @@ from psycopg.types.json import Jsonb
 from app.config import get_settings
 
 TABLES = ["order_events", "order_items", "callbacks", "busy_callbacks", "email_log", "inbox_messages", "knowledge_gaps", "escalations", "calls", "orders",
-          "chat_sessions", "site_visits", "knowledge_docs"]
+          "chat_sessions", "site_visits", "knowledge_docs", "app_users"]
 
 
 def clear_history(conn: psycopg.Connection) -> None:

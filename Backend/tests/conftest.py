@@ -12,7 +12,8 @@ TEST_DB = os.environ.get("TEST_DATABASE_URL")
 if TEST_DB:
     os.environ["DATABASE_URL"] = TEST_DB
 os.environ.setdefault("SECRET_KEY", "test-secret-key-that-is-long-enough-0123456789")
-for k in ("ANTHROPIC_API_KEY", "RESEND_API_KEY", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "OWNER_PHONE", "TWILIO_PHONE_NUMBER"):
+for k in ("ANTHROPIC_API_KEY", "RESEND_API_KEY", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "OWNER_PHONE", "TWILIO_PHONE_NUMBER",
+          "APP_STORE_URL", "PLAY_STORE_URL"):
     os.environ[k] = ""
 os.environ["ADMIN_EMAIL"] = "owner@test.example"
 os.environ["ADMIN_PASSWORD"] = "owner-pass-123"
