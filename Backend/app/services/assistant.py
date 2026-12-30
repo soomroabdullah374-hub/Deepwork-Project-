@@ -148,9 +148,9 @@ def rules_answer(q: str) -> dict:
         return card_for(code, services) or _c(code)
 
     if has(r"\b(person|human|someone|manager)\b|talk to|(?<!phone )(?<!voice )\bagent\b(?! like)"):
-        return {"text": f"Of course. {me} from the team can call you, or you can ring the studio now.", "person": True, "chips": ["How much is a website?", "Track my order"]}
+        return {"text": f"Of course. {me} from the team can call you, or you can reach the team now in our free app.", "person": True, "chips": ["How much is a website?", "Track my order"]}
     if has(r"call me|call ?back"):
-        return {"text": "Sure. I've opened the call-back booking for you. Pick a time that suits you.", "tab": 1}
+        return {"text": "Call backs are booked in our free app. I've opened the download links for you.", "tab": 1}
     if has(r"\border|\btrack|\bstatus\b|\bdw-"):
         return {"text": "You can check any order with its number. I've opened order tracking for you.", "tab": 2}
     if has(r"chat ?bots?|\bai\b|\bvoice\b|agent like"):
@@ -164,7 +164,7 @@ def rules_answer(q: str) -> dict:
     if has(r"\blogo|\bbrand|\bdesign"):
         return {"text": f"The Logo and Brand Kit is {price('GFX-001')} and takes about {span('GFX-001')}. You get three logo ideas to choose from." + paused("GFX-001"), "card": card("GFX-001"), "src": "Price list", "chips": ["Social media templates?", "Start this project"]}
     if has(r"\bopen\b|\bopening\b|\bhours\b|\bclosed?\b|\bsundays?\b|\bsaturdays?\b"):
-        return {"text": hours_sentence() + " Fin answers the phone and this chat at any time.", "src": "Company profile", "chips": ["Book a call back", "Talk to a person"]}
+        return {"text": hours_sentence() + " Fin answers calls in our app and this chat at any time.", "src": "Company profile", "chips": ["Book a call back", "Talk to a person"]}
     if has(r"how long|\btime\b|\bwhen\b|\bfast|\bdeliver|\brush\b"):
         return {"text": f"Most projects take 5 to 21 working days after the 50% advance. A landing page is about {days('WEB-001')} days, an online store about {days('WEB-003')}. Rush delivery is about 40% faster for 25% more.", "src": "Services FAQ", "chips": ["How do I pay?", "Talk to a person"]}
     if has(r"\bpay|\badvance\b|\bbank\b|\bdeposit"):
@@ -196,7 +196,8 @@ How you answer
 - Use only the price list and the knowledge base below. Quote prices exactly as listed, in US dollars. If something is not covered, say you are not sure and offer a person; never guess prices, dates, discounts or policies.
 - You are an automated assistant; say so if asked. Never ask for card details or passwords.
 - Hand over to a person (action "person") for refunds, discounts, complaints, legal questions, NDAs, rush dates and very large orders, or whenever the visitor asks for a person.
-- action "callback" opens the call-back booking; "track" opens order tracking (use it when someone asks about an existing order or gives a number like DW-2026-0042); "start" means the visitor wants to begin a project and should use the project form.
+- Calls happen in the free DeepWork app, over the internet: there is no phone number to give out. In the app people talk to Fin at any hour, ask for a person during a call, and book a call back.
+- action "callback" opens the download links for the app, for someone who wants to call or be called back; "track" opens order tracking (use it when someone asks about an existing order or gives a number like DW-2026-0042); "start" means the visitor wants to begin a project and should use the project form.
 - service_code: when the answer is mainly about one service from the price list, give its code so the widget can show its card; otherwise "none".
 - source: the document the answer came from ("Price list" for prices and delivery times), or "none" for small talk.
 - suggestions: up to three short follow-up questions the visitor might tap next, written in their voice (for example "How do I pay?", "Talk to a person", "Start this project").

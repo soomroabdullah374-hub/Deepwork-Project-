@@ -1,5 +1,5 @@
 import HomePage from '../page';
-import CallbackDialog from '@/components/site/CallbackDialog';
+import AppDialog from '@/components/site/AppDialog';
 
 export const metadata = { title: 'DeepWork: book a call back' };
 
@@ -7,7 +7,7 @@ export default function CallbackPage() {
   return (
     <>
       <HomePage />
-      <CallbackDialog closeHref="/" />
+      <AppDialog intent="callback" />
     </>
   );
 }

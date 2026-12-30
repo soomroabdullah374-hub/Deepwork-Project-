@@ -51,6 +51,9 @@ const PAGES = {
   Request: ['site', '/start-a-project'],
   TrackOrder: ['site', '/track-order'],
   Callback: ['site', '/callback'],
+  GetApp: ['site', '/get-app'],
+  GetAppMobile: ['site', '/get-app'],
+  GetAppMobileCallback: ['site', '/callback'],
   States: ['site', '/'],
   DashLogin: ['dashboard', '/login'],
   DashOverview: ['dashboard', '/'],
@@ -88,7 +91,7 @@ export function resolveHref(href) {
   if (href == null || href === '') return null;
   const s = String(href);
   const m = /^\/?([A-Za-z0-9_]+)\.dc\.html([?#].*)?$/.exec(s);
-  if (!m) return { href: s, internal: false };
+  if (!m) return { href: s, internal: /^\/(?!\/)/.test(s) };
   const p = PAGES[m[1]];
   if (!p) return { href: '/', internal: true };
   const [app, route] = p;

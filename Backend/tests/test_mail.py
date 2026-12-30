@@ -342,7 +342,8 @@ def test_the_app_link(client, auth, gmail, settings, monkeypatch):
     e = last("applink")
     assert e["status"] == "Sent" and e["subject"] == "Your DeepWork app link" and settings.site_url + "/get-app" in e["html"]
     assert say("nadia@example.com").status_code == 200 and say("nadia@example.com").status_code == 200
-    assert say("nadia@example.com").status_code == 429     # three a day is enough for anyone
+    full = say("nadia@example.com")     # three a day is enough (not a 429: the website words those as "wait a minute")
+    assert full.status_code == 409 and full.json()["detail"] == "The link is already in that inbox. Check the spam folder too."
     assert say("hello").status_code == 422 and say("nadia@").status_code == 422
 
     # texts: only with a phone line set up

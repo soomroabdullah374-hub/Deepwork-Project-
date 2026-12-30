@@ -1,7 +1,7 @@
 """Website visits for the Visitors panel on the dashboard's Website screen.
 
 Each page of the website reports one page view: when it opened, that it is still open (every 30 seconds while the
-tab is visible), how much of the page the visitor has seen and any tap on the phone number. Visitors are a random id
+tab is visible), how much of the page the visitor has seen and any tap on a call button (it opens the get-the-app dialog). Visitors are a random id
 kept in their browser, so the numbers count people without knowing who they are.
 """
 import re
@@ -11,7 +11,8 @@ from ..config import get_settings
 
 # The website's pages, by path. Anything else (old links, made-up paths) is not counted.
 PAGES = [("/", "Home"), ("/services", "Services"), ("/pricing", "Pricing"), ("/work", "Work"), ("/contact", "Contact"),
-         ("/about", "About"), ("/start-a-project", "Start a project"), ("/track-order", "Track order"), ("/callback", "Call back")]
+         ("/about", "About"), ("/start-a-project", "Start a project"), ("/track-order", "Track order"), ("/callback", "Call back"),
+         ("/get-app", "Get the app")]
 DEFAULT_ROWS = ["Home", "Services", "Pricing", "Work", "Contact"]   # shown, at zero, on a day with no visits yet
 BOTS = re.compile(r"bot|crawl|spider|slurp|preview|lighthouse|pagespeed|monitor", re.I)
 ON_SITE_SECONDS = 75     # the page reports every 30 seconds; two missed reports and the visitor has left

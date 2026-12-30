@@ -3,7 +3,7 @@
  * Counts visits for the Visitors panel on the dashboard's Website screen (see Backend/app/services/visits.py).
  *
  * Each page view reports when it opens, every 30 seconds while the tab is visible (so "on the site now" stays
- * right), how far down the page the visitor has read (in steps of 10%) and any tap on the phone number.
+ * right), how far down the page the visitor has read (in steps of 10%) and any tap on a call button, which opens the get-the-app dialog.
  * The visitor is a random id kept in this browser: no name, no cookie, nothing that identifies a person.
  */
 import { useEffect } from 'react';
@@ -72,7 +72,7 @@ export default function VisitTracker() {
       if (document.visibilityState === 'visible') send();
     };
     const onClick = (e) => {
-      const a = e.target && e.target.closest ? e.target.closest('a[href^="tel:"]') : null;
+      const a = e.target && e.target.closest ? e.target.closest('a[href^="/get-app"], a[href^="/callback"]') : null;
       if (a) send(true);
     };
     const onHide = () => send();

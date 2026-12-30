@@ -19,7 +19,6 @@ export const DAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'
 export const DEFAULT_SITE = {
   hl: 'Ring once. Your project is on our desk before you hang up.',
   sub: SEED_SUB,
-  phone: '+92 21 0000 0000',
   tg: { live: true, work: true, est: true, banner: false },
   bannerText: '',
   live_calls: 0,
@@ -32,6 +31,8 @@ export const DEFAULT_SITE = {
   email: 'hello@deepwork.example.com',
   // the dashboard's catalogue (lib/prices.js); null keeps the design's prices
   services: null,
+  // the DeepWork app: its store pages (empty until it is in that store) and the address that opens it
+  app: { ios: '', android: '', scheme: 'deepwork' },
 };
 
 const WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
@@ -42,12 +43,6 @@ export function liveLine(live, answering) {
   if (n === 1) return 'One caller is talking to Fin right now';
   if (n > 1) return (n < 10 ? WORDS[n] : String(n)) + ' callers are talking to Fin right now';
   return answering ? 'Fin is answering calls now' : null;
-}
-
-/** "+92 21 0000 0000" -> "tel:+922100000000". */
-export function telHref(phone) {
-  const digits = String(phone || '').replace(/[^\d+]/g, '').replace(/(?!^)\+/g, '');
-  return 'tel:' + (digits || '+922100000000');
 }
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -88,9 +83,8 @@ export function dayList(days) {
   return listAnd(parts);
 }
 
-/** "Monday to Saturday, 9:00 to 18:00 PKT", or "Monday to Friday, 9:00 to 18:00, and Saturday, 10:00 to 15:00 PKT".
- *  Empty when no day is open. */
-export function hoursText(hours, tzLabel) {
+/** The open days, grouped by their hours: [{ o: '09:00', c: '18:00', days: [0, 1, 2] }]. */
+function hourGroups(hours) {
   const groups = [];
   cleanHours(hours).forEach(([on, o, c], i) => {
     if (!on) return;
@@ -98,12 +92,27 @@ export function hoursText(hours, tzLabel) {
     if (!g) groups.push((g = { o, c, days: [] }));
     g.days.push(i);
   });
+  return groups;
+}
+
+const joinGroups = (parts) => (parts.length === 1 ? parts[0]
+  : parts.length === 2 ? parts[0] + ', and ' + parts[1]
+  : parts.slice(0, -1).join('; ') + '; and ' + parts[parts.length - 1]);
+
+/** "Monday to Saturday, 9:00 to 18:00 PKT", or "Monday to Friday, 9:00 to 18:00, and Saturday, 10:00 to 15:00 PKT".
+ *  Empty when no day is open. */
+export function hoursText(hours, tzLabel) {
+  const groups = hourGroups(hours);
   if (!groups.length) return '';
-  const parts = groups.map((g) => dayList(g.days) + ', ' + clock(g.o) + ' to ' + clock(g.c));
-  const text = parts.length === 1 ? parts[0]
-    : parts.length === 2 ? parts[0] + ', and ' + parts[1]
-    : parts.slice(0, -1).join('; ') + '; and ' + parts[parts.length - 1];
-  return text + (tzLabel ? ' ' + tzLabel : '');
+  return joinGroups(groups.map((g) => dayList(g.days) + ', ' + clock(g.o) + ' to ' + clock(g.c))) + (tzLabel ? ' ' + tzLabel : '');
+}
+
+/** The app's wording: "The team works Monday to Saturday, 9 am to 6 pm Karachi time." */
+export function hoursLine(site) {
+  const groups = hourGroups(site.hours);
+  if (!groups.length) return 'The team is away right now.';
+  const h12 = (t) => shortClock(t) + (Number(t.slice(0, 2)) < 12 ? ' am' : ' pm');
+  return 'The team works ' + joinGroups(groups.map((g) => dayList(g.days) + ', ' + h12(g.o) + ' to ' + h12(g.c))) + ' ' + zoneCity(site.tz) + ' time.';
 }
 
 /** The studio's date ("YYYY-MM-DD"), weekday (0 = Monday) and "HH:MM" right now, in its own time zone. */
@@ -184,7 +193,6 @@ export function normalizeSite(data) {
   return {
     hl: str(d.hl, DEFAULT_SITE.hl),
     sub: str(d.sub, DEFAULT_SITE.sub),
-    phone: str(d.phone, DEFAULT_SITE.phone),
     tg: {
       live: tg.live !== false,
       work: tg.work !== false,
@@ -201,7 +209,15 @@ export function normalizeSite(data) {
     ownerName: str(d.ownerName, str(d.owner, DEFAULT_SITE.ownerName)),
     email: str(d.email, DEFAULT_SITE.email),
     services: cleanServices(d.services),
+    app: cleanApp(d.app),
   };
+}
+
+/** Only https store pages and a well-formed app address are used. */
+function cleanApp(a) {
+  const link = (v) => (typeof v === 'string' && /^https:\/\/[^\s"'<>]+$/.test(v) ? v : '');
+  const scheme = a && typeof a.scheme === 'string' && /^[a-z][a-z0-9+.-]*$/.test(a.scheme) ? a.scheme : DEFAULT_SITE.app.scheme;
+  return { ios: link(a && a.ios), android: link(a && a.android), scheme };
 }
 
 /**
@@ -215,9 +231,9 @@ export function siteVals(site) {
   const hours = hoursText(s.hours, s.tzLabel);
   const openDays = cleanHours(s.hours).map((d, i) => (d[0] ? i : -1)).filter((i) => i >= 0);
   return {
-    sitePhone: s.phone,
-    siteTel: telHref(s.phone),
-    siteCallLabel: 'Call Fin, ' + s.phone,
+    // the store buttons: the store's own page, or the dialog that says the app is not in that store yet
+    siteIos: s.app.ios || '/get-app?store=ios',
+    siteAndroid: s.app.android || '/get-app?store=android',
     siteHl: s.hl,
     // null while the owner keeps the starting line: the page then shows its own design wording
     siteSub: s.sub && s.sub !== SEED_SUB ? s.sub : null,

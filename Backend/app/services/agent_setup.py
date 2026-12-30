@@ -239,7 +239,7 @@ def run_checks(cfg: dict) -> list[list]:
     a = assistant.rules_or_kb("Can I talk to a person, please?")
     check("A caller asks for a person", a.get("person"), "Requests for a person must go to the team.")
     a = assistant.rules_or_kb("Can you call me back tomorrow?")
-    check("A caller wants a call back", a.get("tab") == 1, "Call-back requests must open the call-back booking.")
+    check("A caller wants a call back", a.get("tab") == 1, "Call-back requests must open the download links for the app, where call backs are booked.")
     a = assistant.rules_or_kb("Where is my order DW-2026-0042?")
     check("A caller asks about an order", a.get("tab") == 2, "Order questions must go to order tracking.")
 

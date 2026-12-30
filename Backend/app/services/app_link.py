@@ -45,7 +45,7 @@ def send(to: str) -> dict:
         if not mail_account.type_on("applink"):
             raise CantSend("We don't send the link by email. Scan the QR code with your phone instead.")
         if _sent_today("email", to) >= PER_PERSON:
-            raise CantSend("The link is already in that inbox. Check the spam folder too.", 429)
+            raise CantSend("The link is already in that inbox. Check the spam folder too.")
         with db.tx() as c:
             c.execute("INSERT INTO app_links (sent_to, way) VALUES (%s, 'email')", (to,))
             mail.app_link_email(c, to)
@@ -58,7 +58,7 @@ def send(to: str) -> dict:
     if not number:
         raise CantSend("That phone number does not look right. Add the country code, like +92.", 422)
     if _sent_today("text", number) >= PER_PERSON:
-        raise CantSend("We already texted the link to that number today.", 429)
+        raise CantSend("We already texted the link to that number today.")
     if _sent_today("text") >= TEXTS_A_DAY:
         raise CantSend("We can't text more links today. Type your email address instead, or scan the QR code.", 503)
     db.run("INSERT INTO app_links (sent_to, way) VALUES (%s, 'text')", (number,))

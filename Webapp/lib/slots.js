@@ -1,5 +1,5 @@
 /*
- * Call-back times: the next open days from the opening hours in the dashboard's Settings, with the times the
+ * Call-back times, as the app offers them: the next open days from the opening hours in the dashboard's Settings, with the times the
  * team already has booked (GET /api/public/callbacks/availability) marked as taken.
  */
 import { cleanHours, studioNow } from './site.js';
@@ -16,25 +16,11 @@ function wholeHours(opens, closes) {
   return out;
 }
 
-/** The contact page's four times a day (11:00, 13:00, 15:00, 17:00 in the design), kept inside the opening hours. */
-export function contactSlots(opens, closes) {
-  const design = ['11:00', '13:00', '15:00', '17:00'].filter((t) => opens <= t && t < closes);
-  if (design.length >= 3) return design;
+/** The app's times (9:00 to 12:00 and 2:00 to 5:00 in the design): every hour but the lunch hour, eight a day at most.
+ *  Backend/app/services/callbacks.py says the same for the app. */
+export function appSlots(opens, closes) {
   const all = wholeHours(opens, closes);
-  if (all.length <= 4) return all;
-  const step = (all.length - 1) / 3;
-  return [0, 1, 2, 3].map((i) => all[Math.round(i * step)]);
-}
-
-/** The call-back page's hourly times (10:00 to 17:00 in the design): at most eight a day, the latest ones. */
-export function hourlySlots(opens, closes) {
-  return wholeHours(opens, closes).slice(-8);
-}
-
-/** The chat's six times a day (10:00 to 17:30 in the design), kept inside the opening hours. */
-export function chatSlots(opens, closes) {
-  const design = ['10:00', '11:30', '13:00', '14:30', '16:00', '17:30'].filter((t) => opens <= t && t < closes);
-  return design.length >= 3 ? design : wholeHours(opens, closes).slice(0, 6);
+  return (all.length > 5 ? all.filter((t) => t !== '13:00') : all).slice(0, 8);
 }
 
 /**

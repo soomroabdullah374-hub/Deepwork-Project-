@@ -89,8 +89,10 @@ export function DcStyle({ css }) {
 export function DcLink({ href, children, ...rest }) {
   const target = resolveHref(href);
   if (target && target.internal) {
+    // the get-the-app dialog opens over the page, which stays where it is
+    const dialog = /^\/(get-app|callback)(?=$|[?#])/.test(target.href);
     return (
-      <Link href={target.href} {...rest}>
+      <Link href={target.href} {...(dialog ? { scroll: false } : null)} {...rest}>
         {children}
       </Link>
     );
