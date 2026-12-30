@@ -13,7 +13,7 @@ if TEST_DB:
     os.environ["DATABASE_URL"] = TEST_DB
 os.environ.setdefault("SECRET_KEY", "test-secret-key-that-is-long-enough-0123456789")
 for k in ("ANTHROPIC_API_KEY", "RESEND_API_KEY", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "OWNER_PHONE", "TWILIO_PHONE_NUMBER",
-          "APP_STORE_URL", "PLAY_STORE_URL"):
+          "APP_STORE_URL", "PLAY_STORE_URL", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "EXPO_ACCESS_TOKEN"):
     os.environ[k] = ""
 os.environ["ADMIN_EMAIL"] = "owner@test.example"
 os.environ["ADMIN_PASSWORD"] = "owner-pass-123"
@@ -74,5 +74,6 @@ def settings():
 def fresh_rate_limits():
     """Each test starts with empty rate limits: every test request comes from the same address."""
     from app import deps
-    for limiter in (deps.forms_limit, deps.chat_limit, deps.lookup_limit, deps.login_limit, deps.visit_limit):
-        limiter.hits.clear()
+    for limiter in vars(deps).values():
+        if isinstance(limiter, deps.RateLimiter):
+            limiter.hits.clear()

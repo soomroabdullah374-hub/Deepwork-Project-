@@ -1,4 +1,5 @@
-"""Endpoints for the public website: order tracking, the project form, contact messages, call-backs and the chat."""
+"""Endpoints for the public website: order tracking, the project form, contact messages, the app download link and the
+chat. Calls and call backs are made in the phone app (app_api.py); the website only shows which times are free."""
 import re
 from datetime import date, datetime, timedelta
 
@@ -51,7 +52,9 @@ def track_order(number: str):
     # Extra fields for the chat widget's order card
     with db.tx() as c:
         o = c.execute("SELECT id, due_date FROM orders WHERE number = %s", (number,)).fetchone()
-        note = c.execute("SELECT text FROM order_events WHERE order_id = %s AND kind = 'note' ORDER BY created_at DESC LIMIT 1", (o["id"],)).fetchone()
+        # what Fin wrote down is what the customer said on the phone: not for everyone who has the number
+        note = c.execute("""SELECT text FROM order_events WHERE order_id = %s AND kind = 'note' AND actor <> 'Fin'
+                            ORDER BY created_at DESC LIMIT 1""", (o["id"],)).fetchone()
     due = o["due_date"]
     view.update({
         "number": number,
@@ -164,31 +167,6 @@ def contact(body: ContactMessage, tasks: BackgroundTasks):
 @router.get("/callbacks/availability", dependencies=[Depends(lookup_limit)])
 def callback_availability(start: date | None = Query(default=None), days: int = Query(default=14, ge=1, le=60)):
     return callbacks.availability(start, days)
-
-
-class CallbackBooking(BaseModel):
-    name: str = Field(default="", max_length=120)
-    phone: str = Field(min_length=6, max_length=40)
-    date: date
-    time: str = Field(pattern=r"^\d\d:\d\d$")
-    topic: str = Field(default="", max_length=120)
-    source: str = Field(default="website", pattern=r"^(website|assistant|contact|callback)$")
-    # "Change the time": the earlier booking's id and key, from its answer
-    replaces: int | None = None
-    key: str = Field(default="", max_length=64)
-
-
-@router.post("/callbacks", dependencies=[Depends(forms_limit)])
-def book_callback(body: CallbackBooking, tasks: BackgroundTasks):
-    try:
-        out = callbacks.book(name=body.name, phone=body.phone, day=body.date, hhmm=body.time, topic=body.topic, source=body.source,
-                             replaces=body.replaces, key=body.key)
-    except callbacks.SlotTaken as e:
-        raise HTTPException(409, str(e))
-    except callbacks.BadSlot as e:
-        raise HTTPException(422, str(e))
-    tasks.add_task(mail.send_pending)
-    return out
 
 
 class AppLinkIn(BaseModel):

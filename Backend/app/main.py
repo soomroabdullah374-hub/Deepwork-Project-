@@ -1,4 +1,4 @@
-"""DeepWork API: serves the website (public endpoints) and the dashboard (signed-in endpoints)."""
+"""DeepWork API: serves the website (public endpoints), the dashboard and the phone app (signed-in endpoints)."""
 import asyncio
 import logging
 from contextlib import asynccontextmanager
@@ -10,10 +10,10 @@ from fastapi.responses import JSONResponse
 
 from . import db
 from .config import get_settings
-from .routers import actions, auth, mail_setup, public, screens, voice, webhooks
+from .routers import actions, app_api, auth, mail_setup, public, screens, voice, webhooks
 from .security import hash_password
 from .services import email as mail
-from .services import busy_line, callbacks, fin_voice, visits
+from .services import app_auth, app_users, busy_line, callbacks, fin_voice, push, visits
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("deepwork")
@@ -32,20 +32,24 @@ def ensure_owner() -> None:
 
 
 async def email_worker() -> None:
-    """Every 30 seconds: send queued emails (and at 7 pm the daily summary), remind people whose call back is an hour
-    away and ring back callers who found every line busy. Every 10 minutes: close calls whose connection dropped.
-    Daily: forget website visits older than 400 days."""
+    """Every 30 seconds: send queued emails (and at 7 pm the daily summary) and notifications, remind people whose call
+    back is near and ring back callers who found every line busy. Every 10 minutes: close calls whose connection dropped
+    and forget phones that no longer have the app. Daily: delete what is only kept for a while (website visits after 400
+    days, the sound of app calls after 30, old sign-in codes)."""
     n = 0
     while True:
         try:
             await asyncio.to_thread(callbacks.send_reminders)
             await asyncio.to_thread(mail.daily_summary)
             await asyncio.to_thread(mail.send_pending)
+            await asyncio.to_thread(push.send_pending)
             await asyncio.to_thread(busy_line.dial_due)
             if n % 20 == 0:
                 await asyncio.to_thread(fin_voice.close_stale_calls)
+                await asyncio.to_thread(push.check_receipts)
             if n % 2880 == 0:   # once a day
-                await asyncio.to_thread(visits.prune)
+                for prune in (visits.prune, app_users.prune_audio, app_auth.prune, push.prune):
+                    await asyncio.to_thread(prune)
         except Exception:  # keep the loop alive; the next pass retries
             log.exception("background worker")
         n += 1
@@ -96,6 +100,7 @@ def health():
 
 
 app.include_router(public.router)
+app.include_router(app_api.router)
 app.include_router(auth.router)
 app.include_router(screens.router)
 app.include_router(actions.router)

@@ -7,6 +7,7 @@ from fastapi import Depends, HTTPException, Request, status
 
 from . import db
 from .security import read_session
+from .services import app_auth
 
 
 def current_user(request: Request) -> dict:
@@ -16,6 +17,15 @@ def current_user(request: Request) -> dict:
     if not claims:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Please sign in again.")
     user = db.one_row("SELECT id, email, name, role FROM users WHERE id = %s", (int(claims["sub"]),))
+    if not user:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Please sign in again.")
+    return user
+
+
+def app_user(request: Request) -> dict:
+    """The customer signed in to the phone app: their row, with session_id for this phone."""
+    auth = request.headers.get("authorization", "")
+    user = app_auth.user_for(auth[7:].strip()) if auth.lower().startswith("bearer ") else None
     if not user:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Please sign in again.")
     return user
@@ -47,15 +57,17 @@ def client_ip(request: Request) -> str:
 
 
 class RateLimiter:
-    """At most `limit` requests per `window` seconds for each visitor (in memory, per process)."""
+    """At most `limit` requests per `window` seconds for each visitor (in memory, per process). With `by_session`, for
+    each signed-in phone: many phones on mobile data share one address. (A made-up session gets past this, and is then
+    turned away by app_user.)"""
 
-    def __init__(self, limit: int, window: float):
-        self.limit, self.window = limit, window
+    def __init__(self, limit: int, window: float, by_session: bool = False):
+        self.limit, self.window, self.by_session = limit, window, by_session
         self.hits: dict[str, deque] = defaultdict(deque)
         self.lock = Lock()
 
     def __call__(self, request: Request) -> None:
-        key = client_ip(request)
+        key = (request.headers.get("authorization") if self.by_session else None) or client_ip(request)
         t = time.monotonic()
         with self.lock:
             q = self.hits[key]
@@ -74,3 +86,6 @@ chat_limit = RateLimiter(limit=20, window=60)
 lookup_limit = RateLimiter(limit=30, window=60)
 login_limit = RateLimiter(limit=10, window=60)
 visit_limit = RateLimiter(limit=120, window=60)   # page views and the 30-second "still here" reports
+app_limit = RateLimiter(limit=120, window=60, by_session=True)       # the phone app: reading and small changes
+app_forms_limit = RateLimiter(limit=8, window=60, by_session=True)   # requests and bookings
+app_chat_limit = RateLimiter(limit=20, window=60, by_session=True)

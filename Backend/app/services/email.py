@@ -20,7 +20,7 @@ from .. import db
 from ..config import get_settings
 from ..timefmt import MONTHS, hhmm, local, local_midnight, now, today_local
 from . import email_types, mail_account, phone, settings_store
-from .orders import first_name, items_for, latest_link, money
+from .orders import first_name, items_for, latest_link, line_name, money
 
 log = logging.getLogger("deepwork.email")
 RESEND_URL = "https://api.resend.com/emails"
@@ -303,7 +303,7 @@ def balance_cents(order: dict, items: list[dict]) -> int:
 
 
 def order_rows(items: list[dict], extra: list[tuple[str, str]] | None = None) -> list[tuple[str, str]]:
-    rows = [(i["name"], money(i["price_cents"])) for i in items]
+    rows = [(line_name(i), money(i["price_cents"])) for i in items]
     total = sum(i["price_cents"] or 0 for i in items)
     rows.append(("Total", money(total) + (" + quote" if any(i["price_cents"] is None for i in items) else "")))
     return rows + (extra or [])

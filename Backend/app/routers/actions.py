@@ -13,7 +13,7 @@ from .. import db
 from ..config import get_settings
 from ..deps import current_user, no_viewers, owner_only
 from ..security import make_invite_token
-from ..services import agent_setup, assistant, docs_import, knowledge, orders, phone, settings_store
+from ..services import agent_setup, app_chat, app_orders, assistant, docs_import, knowledge, orders, phone, push, settings_store
 from ..services import email as mail
 from ..timefmt import day_month, hhmm, now
 
@@ -48,8 +48,8 @@ class OrderPatch(BaseModel):
     note: str | None = Field(default=None, max_length=1000)     # shown on the customer's tracking page
 
 
-def _event(c, order_id: int, text: str, actor: str) -> None:
-    c.execute("INSERT INTO order_events (order_id, kind, text, actor) VALUES (%s, 'note', %s, %s)", (order_id, text, actor))
+def _event(c, order_id: int, text: str, actor: str, kind: str = "note") -> None:
+    c.execute("INSERT INTO order_events (order_id, kind, text, actor) VALUES (%s, %s, %s, %s)", (order_id, kind, text, actor))
 
 
 def _move(c, number: str, to: str, actor: str) -> dict | None:
@@ -60,7 +60,14 @@ def _move(c, number: str, to: str, actor: str) -> dict | None:
     o = orders.move(c, number, to, actor)
     if orders.STAGE[to] > orders.STAGE[before["status"]]:   # a step back (a card dropped by mistake) is not news
         mail.status_email(c, o)
+        app_orders.notify(c, o, app_orders.NEWS[to])
     return o
+
+
+def _tell_customers(tasks: BackgroundTasks) -> None:
+    """Send the emails and phone notifications this change has written, once it is saved."""
+    tasks.add_task(mail.send_pending)
+    tasks.add_task(push.send_pending)
 
 
 @router.patch("/orders/{number}")
@@ -77,15 +84,18 @@ def update_order(number: str, body: OrderPatch, tasks: BackgroundTasks, user: di
         if body.status and body.status != o["status"]:
             o = _move(c, number, body.status, user["name"])
             if body.status == "Cancelled":
-                _event(c, o["id"], "Cancelled: " + body.reason.strip(), user["name"])
+                _event(c, o["id"], "Cancelled: " + body.reason.strip(), user["name"], "cancelled")
         if body.paid is not None and body.paid != o["paid_state"]:
             was = o["paid_state"]
             o = c.execute("UPDATE orders SET paid_state = %s, updated_at = now() WHERE id = %s RETURNING *", (body.paid, o["id"])).fetchone()
-            _event(c, o["id"], ["Marked as not paid", "Deposit received", "Paid in full"][body.paid], user["name"])
+            _event(c, o["id"], orders.PAID[body.paid], user["name"], "payment")
             mail.receipt_email(c, o, was)
+            if orders.PAID[body.paid] in app_orders.PAID_NEWS:
+                app_orders.notify(c, o, app_orders.PAID_NEWS[orders.PAID[body.paid]])
         if body.note and body.note.strip():
             _event(c, o["id"], body.note.strip(), user["name"])
-    tasks.add_task(mail.send_pending)
+            app_orders.notify(c, o, f"{user['name'].split(' ')[0]}: {body.note.strip()}")
+    _tell_customers(tasks)
     return {"ok": True, "status": o["status"]}
 
 
@@ -103,7 +113,7 @@ def bulk_move(body: BulkMove, tasks: BackgroundTasks, user: dict = Depends(curre
         for n in body.numbers:
             if _move(c, n.strip().upper(), body.status, user["name"]):
                 moved += 1
-    tasks.add_task(mail.send_pending)
+    _tell_customers(tasks)
     return {"moved": moved}
 
 
@@ -246,7 +256,12 @@ def inbox_reply(mid: str, body: ReplyIn, tasks: BackgroundTasks, user: dict = De
     s = get_settings()
     with db.tx() as c:
         m = _inbox_row(c, mid)
-        if m["email"]:
+        app_id = (m["data"] or {}).get("app_user")
+        if app_id and app_chat.team_reply(c, app_id, body.text, user["name"]):
+            via = "app"
+            if m["email"] and not push.reachable(c, app_id):   # their phone can't tell them, so an email does
+                mail.reply_email(c, m["email"], m["name"], body.text, user["name"])
+        elif m["email"]:
             via = "email"
             mail.reply_email(c, m["email"], m["name"], body.text, user["name"])
         elif m["phone"] and s.voice_enabled and s.twilio_phone_number:
@@ -257,7 +272,7 @@ def inbox_reply(mid: str, body: ReplyIn, tasks: BackgroundTasks, user: dict = De
     if via == "text" and not phone.send_sms(m["phone"], body.text.strip()):
         db.run("UPDATE inbox_messages SET status = 'open', handled_at = NULL, handled_by = NULL WHERE id = %s", (num_id(mid, "m"),))
         raise HTTPException(502, "The text could not be sent. Check the phone number and the Twilio settings.")
-    tasks.add_task(mail.send_pending)
+    _tell_customers(tasks)
     return {"ok": True, "via": via}
 
 

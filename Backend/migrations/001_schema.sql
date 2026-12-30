@@ -78,7 +78,7 @@ CREATE INDEX IF NOT EXISTS order_items_order_idx ON order_items (order_id);
 CREATE TABLE IF NOT EXISTS order_events (
   id               bigserial PRIMARY KEY,
   order_id         bigint NOT NULL REFERENCES orders (id) ON DELETE CASCADE,
-  kind             text NOT NULL,                        -- created, status, note, email
+  kind             text NOT NULL,                        -- created, status, note (the customer sees it), payment
   from_status      text,
   to_status        text,
   text             text NOT NULL,
@@ -359,7 +359,26 @@ CREATE TABLE IF NOT EXISTS app_push (
 );
 CREATE INDEX IF NOT EXISTS app_push_user_idx ON app_push (user_id);
 
+-- Notifications to those phones, written together with the change they tell about and sent right after.
+CREATE TABLE IF NOT EXISTS app_pushes (
+  id               bigserial PRIMARY KEY,
+  user_id          bigint NOT NULL REFERENCES app_users (id) ON DELETE CASCADE,
+  kind             text NOT NULL,                        -- update, message, reminder, call
+  title            text NOT NULL,
+  body             text NOT NULL,
+  link             text NOT NULL DEFAULT '',             -- the screen it opens
+  tries            integer NOT NULL DEFAULT 0,
+  next_try_at      timestamptz NOT NULL DEFAULT now(),
+  good_until       timestamptz NOT NULL,                 -- not worth sending after this
+  sent_at          timestamptz,
+  tickets          jsonb NOT NULL DEFAULT '[]'::jsonb,   -- [[Expo's id, phone]], until its receipt is read
+  created_at       timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS app_pushes_due_idx ON app_pushes (next_try_at) WHERE sent_at IS NULL;
+CREATE INDEX IF NOT EXISTS app_pushes_user_idx ON app_pushes (user_id);
+
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS user_id bigint REFERENCES app_users (id) ON DELETE SET NULL;
+ALTER TABLE order_items ADD COLUMN IF NOT EXISTS amount text NOT NULL DEFAULT '';      -- "12 minutes", where the price is for more than one
 ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_source_check;
 ALTER TABLE orders ADD CONSTRAINT orders_source_check CHECK (source IN ('Phone', 'Website', 'Email', 'App'));
 CREATE INDEX IF NOT EXISTS orders_user_idx ON orders (user_id) WHERE user_id IS NOT NULL;

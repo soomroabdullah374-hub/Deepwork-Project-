@@ -15,6 +15,7 @@ STAGE = {"New": 0, "Needs review": 0, "Confirmed": 1, "In progress": 2, "In revi
 HEADLINE = ["We have your order", "Your order is confirmed", "We are building it", "Ready for your review", "Delivered"]
 VIA = {"Phone": "Phone call with Fin", "Website": "Web request", "Email": "Email", "App": "The DeepWork app"}
 NO_NAME = {"Phone caller", "App customer"}   # orders whose customer never said a name
+PAID = ["Marked as not paid", "Deposit received", "Paid in full"]   # by paid_state
 
 
 def money(cents: int | None) -> str:
@@ -41,11 +42,13 @@ def review_reason(items: list[tuple[str, int | None]], rush: bool = False, conn:
     return ""
 
 
-def create_order(conn: Connection, *, name: str, source: str, items: list[tuple[str, int | None]], email: str | None = None,
+def create_order(conn: Connection, *, name: str, source: str, items: list[tuple], email: str | None = None,
                  phone: str | None = None, business: str | None = None, brief: dict | None = None, call_ref: str | None = None,
                  force_review: str = "", rush: bool = False, actor: str = "Fin", user_id: int | None = None) -> dict:
+    """`items`: (service, price in cents or None for a quote), with how much of it as a third part where that counts
+    ("12 minutes"); the price is then for all of it."""
     number = next_number(conn)
-    reason = force_review or review_reason(items, rush, conn)
+    reason = force_review or review_reason([i[:2] for i in items], rush, conn)
     status = "Needs review" if reason else "New"
     # the owner looks after new orders; the confirmation email and the tracking page name them
     row = conn.execute(
@@ -53,8 +56,9 @@ def create_order(conn: Connection, *, name: str, source: str, items: list[tuple[
            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *""",
         (number, name, email, phone, business, source, status, reason, call_ref, db.jsonb(brief or {}), settings_store.owner_name(conn), user_id),
     ).fetchone()
-    for i, (iname, cents) in enumerate(items):
-        conn.execute("INSERT INTO order_items (order_id, position, name, price_cents) VALUES (%s, %s, %s, %s)", (row["id"], i, iname, cents))
+    for i, (iname, cents, *amount) in enumerate(items):
+        conn.execute("INSERT INTO order_items (order_id, position, name, price_cents, amount) VALUES (%s, %s, %s, %s, %s)",
+                     (row["id"], i, iname, cents, amount[0] if amount else ""))
     created_text = {"Phone": "Order taken by Fin on a phone call", "Website": "Request sent through the website", "Email": "Order received by email",
                     "App": "Order taken by Fin on a call in the app" if call_ref else "Request sent through the app"}[source]
     conn.execute("INSERT INTO order_events (order_id, kind, to_status, text, actor) VALUES (%s, 'created', %s, %s, %s)",
@@ -69,9 +73,14 @@ def items_for(conn: Connection, order_ids: list[int]) -> dict[int, list[dict]]:
     out: dict[int, list[dict]] = {i: [] for i in order_ids}
     if not order_ids:
         return out
-    for it in conn.execute("SELECT order_id, name, price_cents FROM order_items WHERE order_id = ANY(%s) ORDER BY order_id, position", (order_ids,)):
+    for it in conn.execute("SELECT order_id, name, price_cents, amount FROM order_items WHERE order_id = ANY(%s) ORDER BY order_id, position", (order_ids,)):
         out[it["order_id"]].append(it)
     return out
+
+
+def line_name(item: dict) -> str:
+    """"YouTube Video Edit, 12 minutes"."""
+    return item["name"] + (f", {item['amount']}" if item.get("amount") else "")
 
 
 def total_cents(items: list[dict]) -> int:
@@ -92,8 +101,9 @@ def move(conn: Connection, number: str, to_status: str, actor: str) -> dict | No
         return o
     due = o["due_date"]
     if due is None and to_status in ("Confirmed", "In progress"):
-        # Set a due date from the slowest service in the order (catalogue days, plus two for review)
-        d = conn.execute(
+        # Set a due date from the days the customer was shown, or the slowest service in the order (catalogue days),
+        # plus two for review
+        d = (o["brief"] or {}).get("days") or conn.execute(
             """SELECT coalesce(max(s.days), 7) AS days FROM order_items i
                LEFT JOIN services s ON lower(s.name) = lower(i.name) OR lower(s.name) LIKE lower(i.name) || ' (%%'
                WHERE i.order_id = %s""", (o["id"],)).fetchone()["days"]

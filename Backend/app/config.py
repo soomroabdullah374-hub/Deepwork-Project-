@@ -1,5 +1,6 @@
 """Settings, read from environment variables (or a .env file next to the Backend folder)."""
 from functools import lru_cache
+from urllib.parse import urlsplit
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -60,6 +61,12 @@ class Settings(BaseSettings):
     app_store_url: str = ""
     play_store_url: str = ""
     app_scheme: str = "deepwork"
+    # "Continue with Google" in the app: a Web application client from Google Cloud whose redirect address is
+    # PUBLIC_API_URL + /api/app/auth/google/callback. Without it the app offers email only.
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    # Notifications go through Expo's push service. The token is only needed when the Expo project asks for one.
+    expo_access_token: str = ""
 
     # Business rules
     auto_order_limit_cents: int = 500_000   # orders above $5,000 need a person
@@ -83,6 +90,15 @@ class Settings(BaseSettings):
     @property
     def llm_enabled(self) -> bool:
         return bool(self.anthropic_api_key)
+
+    @property
+    def google_enabled(self) -> bool:
+        return bool(self.google_client_id and self.google_client_secret)
+
+    @property
+    def local(self) -> bool:
+        """This server runs on a developer's own machine."""
+        return urlsplit(self.public_api_url).hostname in ("localhost", "127.0.0.1", "::1")
 
     @property
     def voice_enabled(self) -> bool:

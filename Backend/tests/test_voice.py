@@ -390,8 +390,8 @@ def test_call_back_greeting_without_a_name(client):
     day = date.today() + timedelta(days=1)
     while day.weekday() >= 5:
         day += timedelta(days=1)
-    r = client.post("/api/public/callbacks", json={"phone": "0300 555 0199", "date": day.isoformat(), "time": "11:00", "source": "contact"})
-    assert r.status_code == 200, r.text
+    from app.services import callbacks
+    callbacks.book(name="", phone="0300 555 0199", day=day, hhmm="11:00")
     m = db.one_row("SELECT name, replies FROM inbox_messages WHERE phone = '0300 555 0199'")
     assert m["name"] == "Website visitor" and m["replies"][0].startswith("Hi, thanks for booking a call.")
 
@@ -401,17 +401,15 @@ def test_change_the_time_moves_the_booking(client):
     day = date.today() + timedelta(days=2)
     while day.weekday() >= 5:
         day += timedelta(days=1)
-    book = lambda **kw: client.post("/api/public/callbacks", json={"phone": "0300 555 0177", "date": day.isoformat(), "topic": "Prices",
-                                                                    "source": "assistant", **kw})
-    first = book(time="10:00")
-    assert first.status_code == 200, first.text
-    one = first.json()
+    from app.services import callbacks
+
+    def book(hhmm, phone="0300 555 0177", **kw):
+        return callbacks.book(name="", phone=phone, day=day, hhmm=hhmm, topic="Prices", source="assistant", **kw)
+    one = book("10:00")
     assert one["key"] and "moved" not in one
     # "Change the time": the same booking moves, and its inbox message says so and goes back on the open list
     db.run("UPDATE inbox_messages SET status = 'done' WHERE phone = '0300 555 0177'")
-    moved = book(time="11:30", replaces=one["id"], key=one["key"])
-    assert moved.status_code == 200, moved.text
-    two = moved.json()
+    two = book("11:30", replaces=one["id"], key=one["key"])
     assert two["id"] == one["id"] and two["moved"] is True and two["slot"].endswith("11:30")
     rows = db.all_rows("SELECT status, slot_at FROM callbacks WHERE phone = '0300 555 0177'")
     assert len(rows) == 1 and rows[0]["status"] == "booked"
@@ -420,15 +418,14 @@ def test_change_the_time_moves_the_booking(client):
     assert m["facts"][-1][0] == "Was" and m["facts"][2] == ["Wants", two["when"]]
     assert db.one_row("SELECT 1 AS x FROM email_log WHERE subject = 'Call back moved: Website visitor'")
     # the old time is free again
-    other = client.post("/api/public/callbacks", json={"phone": "0300 555 0178", "date": day.isoformat(), "time": "10:00"})
-    assert other.status_code == 200, other.text
+    other = book("10:00", phone="0300 555 0178")
     # a wrong key, or someone else's booking, books afresh instead
-    third = book(time="13:00", replaces=other.json()["id"], key=one["key"])
-    assert third.status_code == 200 and third.json()["id"] not in (one["id"], other.json()["id"])
-    assert db.one_row("SELECT slot_at FROM callbacks WHERE id = %s", (other.json()["id"],))["slot_at"] is not None
+    third = book("13:00", replaces=other["id"], key=one["key"])
+    assert third["id"] not in (one["id"], other["id"])
+    assert db.one_row("SELECT slot_at FROM callbacks WHERE id = %s", (other["id"],))["slot_at"] is not None
     # moving onto a taken time is refused, and the booking stays where it was
-    clash = book(time="10:00", replaces=one["id"], key=one["key"])
-    assert clash.status_code == 409
+    with pytest.raises(callbacks.SlotTaken):
+        book("10:00", replaces=one["id"], key=one["key"])
     assert db.one_row("SELECT count(*) AS n FROM callbacks WHERE id = %s AND status = 'booked'", (one["id"],))["n"] == 1
     db.run("DELETE FROM callbacks WHERE phone LIKE '0300 555 017%'")
     db.run("DELETE FROM inbox_messages WHERE phone LIKE '0300 555 017%'")
