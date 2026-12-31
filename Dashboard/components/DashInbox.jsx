@@ -4,6 +4,7 @@
 // The logic class below is the design's own component logic; render() is the design's template.
 import React from 'react';
 import { DCLogic, DcStyle, dcInterp, dcList, dcStyle } from '../lib/dc';
+import { callInApp } from '../lib/calls';
 import { api, attachData, toast } from '../lib/client';
 import DashNav from './DashNav';
 import DashTop from './DashTop';
@@ -151,10 +152,12 @@ class Component extends DCLogic {
       phoneBtn: 'position:relative;width:44px;height:44px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:' + (s.ring ? '#D97757' : '#2A2925') + ';color:' + (s.ring ? '#1C1B19' : '#F1B49C'),
       phoneIco: s.ring ? 'animation:dwRing 1.2s ease-in-out infinite' : '',
       callTitle: s.ring ? 'Calling ' + (sel ? sel.name.split(' ')[0] : '') + ', ' + Math.floor(s.ring / 60) + ':' + String(s.ring % 60).padStart(2, '0') : 'Ready to call',
-      callSub: s.ring ? 'How did it go?' : (sel ? sel.contact : ''),
+      callSub: s.ring ? 'How did it go?' : sel && sel.ring ? 'It rings in the DeepWork app on their phone' : (sel ? sel.contact : ''),
       call: () => {
         if (!sel) return;
         const id = sel.id, who = firstName(sel);
+        // their DeepWork app rings, and you talk right here (lib/calls.js); answering marks the message as done
+        if (sel.ring) { callInApp(sel.name, () => api('POST', '/inbox/' + id + '/call')).then(() => this.reload && this.reload()); return; }
         const stop = (msg) => { clearInterval(this.ci); this.setState({ ring: 0 }); toast(this, msg, true); };
         clearInterval(this.ci);
         this.setState({ ring: 1 });
@@ -176,7 +179,7 @@ class Component extends DCLogic {
         if (s.sending || !sel) return;
         const text = (typing ? full : reply).trim();
         if (!text) { toast(this, 'Write a reply first.', true); return; }
-        const via = sel.email ? 'email' : sel.phone && D.canText ? 'text' : '';
+        const via = sel.app ? 'app' : sel.email ? 'email' : sel.phone && D.canText ? 'text' : '';
         if (!via) {
           toast(this, sel.phone ? 'Texts are not set up yet and there is no email for ' + firstName(sel) + '. Call them, then mark it done.'
             : 'There is no email or phone number for ' + firstName(sel) + '. Mark it done once it is handled.', true);

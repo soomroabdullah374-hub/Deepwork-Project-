@@ -94,10 +94,35 @@ async def ticket(ref: str, body: TicketIn, user: dict = Depends(current_user)):
     call = app_live.LIVE.get(ref)
     if not call:
         raise HTTPException(409, "That call has ended.")
-    if body.talk and call.desk:
+    if body.talk and call.desk and call.desk.name != user["name"]:
         raise HTTPException(409, f"{call.desk.name} is already on this call.")
+    return _ticket("audio", ref, user, body.talk)
+
+
+def _ticket(to: str, ref: str, user: dict, talk: bool = False) -> dict:
     base = get_settings().public_api_url.rstrip("/")
-    return {"url": "ws" + base.removeprefix("http") + "/api/live/audio", "ticket": make_call_ticket(ref, user["name"], body.talk)}
+    return {"url": "ws" + base.removeprefix("http") + "/api/live/" + to, "ticket": make_call_ticket(ref, user["name"], talk)}
+
+
+@dashboard.post("/alerts")
+async def alerts_ticket(user: dict = Depends(current_user)):
+    return _ticket("alerts", "alerts", user)
+
+
+@dashboard.websocket("/alerts")
+async def alerts(ws: WebSocket):
+    """An open dashboard waits here for callers who ask for a person: {"type": "waiting", "calls": [...]} whenever that changes."""
+    await ws.accept()
+    try:
+        t = read_call_ticket(str((await _hello(ws)).get("ticket") or ""))
+        if not t or t["ref"] != "alerts":
+            raise app_live.Refused("gone")
+    except app_live.Refused as e:
+        await _no(ws, e.code, e.text)
+        return
+    except WebSocketDisconnect:
+        return
+    await app_live.watch(ws)
 
 
 @dashboard.websocket("/audio")

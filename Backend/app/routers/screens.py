@@ -245,7 +245,7 @@ def top_data(c, user: dict, counts: dict) -> dict:
         elif cb:
             sub += f" {cb['name']} is also waiting for a call back."
         banner = {"ref": esc["ref"], "name": esc["customer_name"], "sub": sub, "rule": esc["rule"], "short": (d.get("short") or esc["reason"]).rstrip("."),
-                  "wait": int((now() - esc["created_at"]).total_seconds()), "sla": int(d.get("sla_sec") or 1800)}
+                  "wait": int((now() - esc["created_at"]).total_seconds()), "sla": int(d.get("sla_sec") or 1800), "app": bool(d.get("app_user"))}
     return {"stats": stats, "ticker": tick[:6], "notes": notes, "palette": pal, "banner": banner, "waiting": waiting}
 
 
@@ -278,7 +278,8 @@ def order_tuples(c, where: str = "status <> 'Cancelled'", params: tuple = (), li
     refs = [r["call_ref"] for r in rows if r["call_ref"]]
     calls_by_ref = {}
     if refs:
-        for cl in c.execute("SELECT ref, duration_sec, summary FROM calls WHERE ref = ANY(%s)", (refs,)):
+        for cl in c.execute("""SELECT ref, duration_sec, summary, analysis->'recording' ?| ARRAY['url', 'app'] AS rec
+                               FROM calls WHERE ref = ANY(%s)""", (refs,)):
             calls_by_ref[cl["ref"]] = cl
     mails = defaultdict(list)
     if nums:
@@ -313,7 +314,8 @@ def order_tuples(c, where: str = "status <> 'Cancelled'", params: tuple = (), li
                     {"email": r["email"] or "", "phone": r["phone"] or "", "call": r["call_ref"] or "", "due": day_month(r["due_date"]) if r["due_date"] else "",
                      "brief": r["brief"] or {}, "pay": r["payment_method"] or "",
                      "callLen": mmss(calls_by_ref[r["call_ref"]]["duration_sec"]) if r["call_ref"] in calls_by_ref else "",
-                     "callSum": calls_by_ref[r["call_ref"]]["summary"] if r["call_ref"] in calls_by_ref else ""}])
+                     "callSum": calls_by_ref[r["call_ref"]]["summary"] if r["call_ref"] in calls_by_ref else "",
+                     "callRec": bool(r["call_ref"] in calls_by_ref and calls_by_ref[r["call_ref"]]["rec"])}])
     return out
 
 
@@ -377,8 +379,8 @@ def call_tuple(r: dict) -> list:
     who = r["caller_name"] or (r["caller_phone"] if r["caller_phone"] not in ("", "Unknown") else "Unknown")
     lines = []
     for ln in (r["transcript"] or [])[:6]:
-        if ln[1] in ("a", "u"):
-            lines.append(["Fin" if ln[1] == "a" else "Caller", ln[2]])
+        if ln[1] in ("a", "u", "p"):
+            lines.append([{"a": "Fin", "u": "Caller", "p": "Team"}[ln[1]], ln[2]])
         if len(lines) >= 4:
             break
     callable_ = r["caller_phone"] if len(re.sub(r"\D", "", r["caller_phone"] or "")) >= 8 else ""
@@ -386,7 +388,7 @@ def call_tuple(r: dict) -> list:
     return [hhmm(r["started_at"]), "Today" if day_offset(r["started_at"]) == 0 else day_month(r["started_at"]), who, r["duration_sec"],
             r["outcome"], r["order_number"] or "", r["esc_reason"] or "", r["title"] or "Call", list(r["sentiment"] or [0, 0]),
             list(r["topics"] or []), r["summary"] or "", r["ref"], day_offset(r["started_at"]), lines,
-            callable_, bool(rec.get("url") or rec.get("app")), r["escalation_ref"] or "", r["channel"] == "app"]
+            callable_, bool(rec.get("url") or rec.get("app")), r["escalation_ref"] or ""]
 
 
 CALL_SQL = """SELECT c.*, e.reason AS esc_reason FROM calls c LEFT JOIN escalations e ON e.ref = c.escalation_ref"""
@@ -491,7 +493,7 @@ def calls_screen(user: dict = Depends(current_user)):
         ranges.append(_call_stats([r for r in rows if r["started_at"] >= start],
                                   [r for r in rows if p_start <= r["started_at"] < p_end], days, bdays))
     shown = [r for r in rows if day_offset(r["started_at"]) < 14]
-    return {"C": [call_tuple(r) + [_after_hours(r["started_at"], bdays)] for r in shown], "ranges": ranges,
+    return {"C": [call_tuple(r) + [_after_hours(r["started_at"], bdays), bool(r["user_id"])] for r in shown], "ranges": ranges,
             "hours": _hours_line(bdays), "nav": nav_data(user)}
 
 
@@ -506,6 +508,12 @@ DEFAULT_CHECKS = [
 
 HEADLINE = {"Order taken": "ordered by phone", "Question answered": "asked a question", "Hung up early": "hung up early",
             "Call back booked": "booked a call back", "Handed to a person": "asked for a person"}
+
+
+def _headline(r: dict, a: dict, name: str) -> str:
+    if a.get("team_call"):
+        return f"{a['team_call'].split(' ')[0]} called {name}"
+    return f"{name} " + ("ordered in the app" if r["user_id"] and r["outcome"] == "Order taken" else HEADLINE.get(r["outcome"], "called"))
 
 
 def _initials(name: str) -> str:
@@ -537,20 +545,23 @@ def _stretch(vals: list, n: int) -> list:
 
 
 def _talk_share(lines: list, dur: int) -> list:
-    """Roughly how much of the call Fin and the caller spent talking, from the transcript's times and line lengths."""
-    speech = [ln for ln in lines if len(ln) > 2 and ln[1] in ("a", "u")]
-    fin = caller = 0.0
+    """Roughly how much of the call was Fin, the caller, silence and a person from the team (in percent), from the transcript's
+    times and line lengths."""
+    speech = [ln for ln in lines if len(ln) > 2 and ln[1] in ("a", "u", "p")]
+    fin = caller = team = 0.0
     for k, ln in enumerate(speech):
         a = _secs(ln[0])
         nxt = _secs(speech[k + 1][0]) if k + 1 < len(speech) else a + 15
         length = max(1.0, min(len(ln[2]) / 14, max(1, nxt - a - 1)))
         if ln[1] == "a":
             fin += length
+        elif ln[1] == "p":
+            team += length
         else:
             caller += length
-    total = max(dur, fin + caller, 1)
-    f, c = round(fin / total * 100), round(caller / total * 100)
-    return [f, c, max(0, 100 - f - c)]
+    total = max(dur, fin + caller + team, 1)
+    f, c, t = round(fin / total * 100), round(caller / total * 100), round(team / total * 100)
+    return [f, c, max(0, 100 - f - c - t), t]
 
 
 def _mood(sent: list) -> dict:
@@ -695,10 +706,12 @@ def call_screen(ref: str | None = Query(default=None), user: dict = Depends(curr
     return {
         "call": {"ref": r["ref"], "name": name, "first": first, "phone": r["caller_phone"], "when": when_label(r["started_at"]),
                  "duration": f"{dur // 60} min {dur % 60} s", "dur": dur, "agent": r["agent_version"], "outcome": r["outcome"],
-                 "title": r["title"], "headline": f"{name if r['caller_name'] else 'A caller'} {HEADLINE.get(r['outcome'], 'called')}",
+                 "title": r["title"], "headline": _headline(r, a, name if r["caller_name"] else "A caller"),
                  "summary": r["summary"], "topics": r["topics"], "order": order, "escalation": r["escalation_ref"], "status": r["status"],
                  "newer": prev["ref"] if prev else None, "older": nxt["ref"] if nxt else None, "pos": f"Call {pos} of {total}",
-                 "recording": bool(rec.get("url") or rec.get("app")), "app": bool(r["user_id"]), "tel": re.sub(r"[^\d+]", "", r["caller_phone"] or "") if len(digits) == 10 else ""},
+                 "recording": bool(rec.get("url") or rec.get("app")), "app": bool(r["user_id"]),
+                 "team": str(a.get("joined_by") or a.get("team_call") or "").split(" ")[0], "fin": not a.get("team_call"),
+                 "tel": re.sub(r"[^\d+]", "", r["caller_phone"] or "") if len(digits) == 10 else ""},
         "L": lines,
         "FACTS": r["facts"] or [],
         "pins": a.get("pins") or [],
@@ -1458,7 +1471,8 @@ def live_screen(user: dict = Depends(current_user)):
             "hints": _live_hints(a, fields)})
     free = [f"Last call ended {hhmm(r['ended_at'])}" for r in last]
     typical = sorted(replies)[len(replies) // 2] if replies else 0
-    return {"calls": calls, "free": free, "waiting": waiting,
+    s = get_settings()
+    return {"calls": calls, "free": free, "waiting": waiting, "phone_line": bool(s.voice_enabled and s.twilio_phone_number),
             "today": [[str(today["calls"]), "calls"], [f"{typical:.1f} s" if typical else "–", "typical reply"],
                       [str(today["handed"]), "handed to you"], [money(booked), "booked by phone and web"]],
             "nav": nav_data(user)}

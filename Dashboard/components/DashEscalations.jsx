@@ -4,6 +4,7 @@
 // The logic class below is the design's own component logic; render() is the design's template.
 import React from 'react';
 import { DCLogic, DcLink, DcStyle, dcInterp, dcList, dcStyle, dcText } from '../lib/dc';
+import { callInApp } from '../lib/calls';
 import { api, attachData, toast } from '../lib/client';
 import DashNav from './DashNav';
 import DashTop from './DashTop';
@@ -107,6 +108,13 @@ class Component extends DCLogic {
       callNow: async (ev) => {
         ev.preventDefault();
         if (S.busy) return;
+        if (e[18]) {      // they have the app: it rings there, and you talk right here (lib/calls.js)
+          this.setState({ busy: true });
+          await callInApp(e[3], () => api('POST', '/escalations/' + encodeURIComponent(ref) + '/take?call=true'));
+          await this.reload();
+          this.setState({ busy: false });
+          return;
+        }
         const out = await act('/take?call=true');
         if (out && out.ringing) toast(this, 'Ringing your phone now. Answer it and we connect you to ' + first + '.');
         else if (out) window.location.href = telHref(e[4]);

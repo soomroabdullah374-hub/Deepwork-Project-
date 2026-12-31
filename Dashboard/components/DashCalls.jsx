@@ -4,6 +4,7 @@
 // The logic class below is the design's own component logic; render() is the design's template.
 import React from 'react';
 import { DCLogic, DcLink, DcStyle, dcInterp, dcList, dcStyle } from '../lib/dc';
+import { callInApp } from '../lib/calls';
 import { api, attachData, toast } from '../lib/client';
 import DashNav from './DashNav';
 import DashTop from './DashTop';
@@ -45,6 +46,7 @@ class Component extends DCLogic {
     if (this.stopData) this.stopData();
   }
   async callBack(c) {
+    if (c[18]) { await callInApp(c[2], () => api('POST', '/calls/' + encodeURIComponent(c[11]) + '/call-back')); return; }
     if (!c[14]) { toast(this, 'This caller hid their number, so there is no number to call.', true); return; }
     try {
       const r = await api('POST', '/calls/' + encodeURIComponent(c[11]) + '/call-back');
@@ -150,8 +152,8 @@ class Component extends DCLogic {
         mood, moodC: mc, moodEnd: (12 - end * 3.2).toFixed(1), moodAria: end > 0 ? 'Mood ended happy' : end < 0 ? 'Mood ended upset' : 'Mood stayed neutral',
         play: () => startPlay(i, rec), noRec: !rec, playLabel: rec ? ((pl && !s.paused ? 'Pause' : 'Play') + ' call from ' + c[2]) : 'No recording of the call from ' + c[2],
         orderHref: 'DashOrders.dc.html?order=' + encodeURIComponent(c[5]), escHref: 'DashEscalations.dc.html?ref=' + encodeURIComponent(c[16] || ''),
-        callHref: 'DashCall.dc.html?ref=' + encodeURIComponent(i), callBack: () => this.callBack(c), noPhone: !c[14],
-        callBackTitle: c[14] ? 'Ring your phone and connect you to ' + c[14] : 'The caller hid their number', openLabel: (open ? 'Close' : 'Open') + ' call from ' + c[2] + ' at ' + c[0],
+        callHref: 'DashCall.dc.html?ref=' + encodeURIComponent(i), callBack: () => this.callBack(c), noPhone: !c[14] && !c[18],
+        callBackTitle: c[18] ? 'Call ' + c[2] + ' in the DeepWork app' : c[14] ? 'Ring your phone and connect you to ' + c[14] : 'The caller hid their number', openLabel: (open ? 'Close' : 'Open') + ' call from ' + c[2] + ' at ' + c[0],
         playIcon: pl && !s.paused ? 'M6 4h4v16H6zM14 4h4v16h-4z' : 'M7 4v16l13-8z',
         clock: pl ? mmss(Math.floor(s.pos)) + ' / ' + mmss(dur) : mmss(c[3]),
         style: 'display:grid;grid-template-columns:44px 92px minmax(0,1.3fr) minmax(0,1.2fr) 90px 150px 150px;gap:12px;align-items:center;padding:12px 18px;animation:' + anim + ' .45s cubic-bezier(.2,.8,.2,1) ' + (k * 35) + 'ms both;' + (pl || open ? 'background:#FBF8F3' : ''),

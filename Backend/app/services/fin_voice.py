@@ -667,6 +667,12 @@ def finalize(ref: str, transcript: list | None = None, lat: list | None = None, 
 def write_up(ref: str, transcript: list, dur: int, lat: list) -> None:
     """The title, the summary and the review notes of a finished call, and the email about it. Takes some seconds."""
     if not any(t[1] in ("u", "p") for t in transcript):
+        r = db.one_row("SELECT analysis->>'team_call' AS rang, analysis->>'joined_by' AS joined FROM calls WHERE ref = %s", (ref,))
+        if r["rang"] or r["joined"]:        # a person from the team was there; their words were not written down
+            who = r["rang"] or r["joined"]
+            db.run("UPDATE calls SET title = %s, topics = ARRAY['No topic'], summary = %s WHERE ref = %s",
+                   (f"Call {'from' if r['rang'] else 'with'} {who.split(' ')[0]}", f"{who} was on this call. There are no written words of it.", ref))
+            return
         db.run("""UPDATE calls SET title = 'Hung up during the greeting', topics = ARRAY['No topic'], sentiment = ARRAY[0, 0, -1],
                          summary = %s WHERE ref = %s""", (f"The caller hung up {dur} seconds in, before saying anything.", ref))
         return

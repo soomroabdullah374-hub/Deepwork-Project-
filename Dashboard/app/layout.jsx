@@ -1,4 +1,5 @@
 import './globals.css';
+import CallDock from '@/components/CallDock';
 import Toaster from '@/components/Toaster';
 
 export const metadata = {
@@ -28,6 +29,7 @@ export default function RootLayout({ children }) {
       </head>
       <body>
         {children}
+        <CallDock />
         <Toaster />
       </body>
     </html>

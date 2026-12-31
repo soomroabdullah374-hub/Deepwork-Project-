@@ -248,6 +248,7 @@ class AppCall:
         self.loop = asyncio.get_running_loop()
         self.tasks: set[asyncio.Task] = set()
         self.over = False
+        self.told = asyncio.Event()     # everyone's last message, "end", is on its way
         # who is on it
         self.app: Wire | None = None
         self.dropped_at: float | None = None
@@ -863,12 +864,14 @@ class AppCall:
     def _ring_team(self) -> None:
         self.asking, self.asked_at = self._t() + WAIT_FOR_PERSON, now()
         self.meanwhile = []
+        _announce()
         self.tell({"type": "person", "state": "ringing", "name": self.owner, "secs": int(WAIT_FOR_PERSON)})
         self._go(self._save())
 
     def _back_to_fin(self, state: str, note: str, key: str, **values) -> None:
         """Fin has the call again."""
         self.asking = None
+        _announce()
         self.dirty = True
         self.tell({"type": "person", "state": state, "name": values.get("owner", self.owner)})
         self.notes.append(note + (f' Meanwhile they said: "{" ".join(self.meanwhile)}"' if self.meanwhile else ""))
@@ -894,6 +897,7 @@ class AppCall:
         again = self.desk_due is not None and self.desk_was is not None and self.desk_was.name == desk.name
         self._cut_in(self._t())
         self.desk, self.desk_due, self.asking, self.goodbye, self.want_person = desk, None, None, False, False
+        _announce()
         if self.ringing is None:
             await self._together(again)
 
@@ -978,14 +982,17 @@ class AppCall:
 
     async def sit(self, desk: Desk) -> None:
         """Listen to a browser at the dashboard until it leaves the call."""
-        how = "dropped"
+        how, old = "dropped", self.desk
+        if desk.talk and old and old.name == desk.name:     # they reloaded the page, and the old connection has not noticed yet
+            await self.leave(old, "dropped")
+            _later(old.wire.close())
         if self.over or (desk.talk and self.desk):
             desk.wire.send({"type": "error", "code": "gone" if self.over else "taken",
                             "text": WHY_NOT["gone"] if self.over else f"{self.desk.name} is already on this call."})
             await desk.wire.close()
             return
         desk.wire.send({"type": "on", "ref": self.ref, "caller": self.user["name"] or self.user["email"],
-                        "ringing": max(0, int(self.ringing - self._t())) if self.ringing is not None else 0})
+                        "ringing": max(0, int(self.ringing - self._t())) if self.ringing is not None else 0, "fin": not self.team_call})
         if desk.talk:
             await self.join(desk)
         else:
@@ -1004,6 +1011,7 @@ class AppCall:
             pass
         finally:
             await self.leave(desk, how)
+            await self._hung_up()
             await desk.wire.close()
 
     # ---------------------------------------------------------------- the phone's side
@@ -1045,6 +1053,7 @@ class AppCall:
                 self.app, self.dropped_at, self.muted = None, self._t(), None
                 if self.goodbye:        # Fin had said goodbye: they simply left
                     await self.end("you")
+            await self._hung_up()
             await wire.close()          # the connection is gone when this returns, so everything has to have left before
 
     def resume(self, ws: WebSocket) -> None:
@@ -1178,6 +1187,7 @@ class AppCall:
         self._cut_in(self._t())
         self.over = True
         LIVE.pop(self.ref, None)
+        _announce()
         me = asyncio.current_task()
         if self.using and not self.using.done():
             await asyncio.wait({self.using}, timeout=3)
@@ -1197,11 +1207,20 @@ class AppCall:
             _later(d.wire.close())
         if self.app:
             _later(self.app.close())
+        self.told.set()
         for ears in (self.ears, self.desk_ears):
             if ears:
                 _later(ears.close())
         if closed:
             _later(asyncio.to_thread(self._write_up, *closed, sound))
+
+    async def _hung_up(self) -> None:
+        """Saving the call takes a moment. Whoever is still sending sound meanwhile stays until they have heard how it ended."""
+        if self.over:
+            try:
+                await asyncio.wait_for(self.told.wait(), 10)
+            except TimeoutError:
+                pass
 
     def _talked(self) -> bool:
         return any(r[1] in ("u", "p") for r in self.transcript)
@@ -1438,9 +1457,35 @@ def ringing_for(user_id: int) -> dict | None:
     return {"ref": c.ref, "by": c.by, "ini": "".join(w[0] for w in c.by.split()[:2]).upper(), "secs": max(0, int(c.ringing - c._t()))} if c else None
 
 
+WATCHERS: set[Wire] = set()     # the open dashboards
+WATCH_FOR = 3600                # seconds; then the browser asks for a new ticket, so nobody hears about calls after signing out
+
+
+def _announce() -> None:
+    """Every open dashboard hears at once who is waiting for a person: they wait for a minute, not longer."""
+    for w in list(WATCHERS):
+        w.send({"type": "waiting", "calls": waiting()})
+
+
+async def watch(ws: WebSocket) -> None:
+    """An open dashboard."""
+    wire = Wire(ws)
+    WATCHERS.add(wire)
+    wire.send({"type": "waiting", "calls": waiting()})
+    try:
+        async with asyncio.timeout(WATCH_FOR):
+            while (await ws.receive())["type"] != "websocket.disconnect":
+                pass
+    except (TimeoutError, RuntimeError, WebSocketDisconnect):
+        pass
+    finally:
+        WATCHERS.discard(wire)
+        await wire.close()
+
+
 async def shut_down() -> None:
     """The server is stopping (a new version, usually): finish the calls properly instead of dropping them."""
-    await asyncio.gather(*(c.end("restart") for c in list(LIVE.values())), return_exceptions=True)
+    await asyncio.gather(*(c.end("restart") for c in list(LIVE.values())), *(w.close() for w in list(WATCHERS)), return_exceptions=True)
     if _background:
         await asyncio.wait(set(_background), timeout=8)
 

@@ -1,10 +1,12 @@
 """Calls with Fin inside the phone app: the real server and real sockets, with stand-ins for AssemblyAI, Grok and
 ElevenLabs (fake_voice.py). The caller's words and Grok's answers are given; everything in between is ours."""
+import contextlib
 import json
 import re
 import threading
 import time
 import warnings
+from contextlib import contextmanager
 
 import httpx
 import pytest
@@ -217,6 +219,17 @@ def studio(server, voices, settings, auth, monkeypatch):
 def row(ref: str) -> dict:
     from app import db
     return db.one_row("SELECT * FROM calls WHERE ref = %s", (ref,))
+
+
+@contextmanager
+def colleague(name: str, role: str):
+    """Someone else from the team, signed in to the dashboard."""
+    from app import db
+    from app.security import make_token
+    email = name.split()[0].lower() + "@test.example"
+    uid = db.one_row("INSERT INTO users (email, name, role, password_hash) VALUES (%s, %s, %s, '') RETURNING id", (email, name, role))["id"]
+    yield {"Authorization": "Bearer " + make_token(uid, email, role)}
+    db.run("DELETE FROM users WHERE id = %s", (uid,))
 
 
 # ---------------------------------------------------------------- the call in the design
@@ -540,7 +553,10 @@ def test_a_person_joins_in_the_browser(studio):
     desk.wait("together")
     joined = line.wait("person")
     assert (joined["state"], joined["name"], joined["ini"]) == ("joined", "Amina Khan", "AK")
-    assert studio.http("POST", f"/api/live/{ref}/ticket", {"talk": True}, ok=409)["detail"] == "Amina Khan is already on this call."
+    with colleague("Bilal Rafiq", "Staff") as bilal, colleague("Hira Shah", "Viewer") as hira:
+        ticket = f"/api/live/{ref}/ticket"
+        assert studio.http("POST", ticket, {"talk": True}, bilal, ok=409)["detail"] == "Amina Khan is already on this call."
+        assert studio.http("POST", ticket, {"talk": False}, hira)["ticket"] and studio.http("POST", ticket, {"talk": True}, hira, ok=403)
     # both ways, and to whoever listens
     n = len(line.sound())
     line.ws.send(SOUND)
@@ -557,8 +573,10 @@ def test_a_person_joins_in_the_browser(studio):
     assert len(studio.grok()) == asked
     e = db.one_row("SELECT * FROM escalations WHERE call_ref = %s", (ref,))
     assert e["status"] == "taken" and e["answered"] and e["rule"] == "E3" and [t[0] for t in e["data"]["timeline"]] == ["Asked for a person", "Taken by Amina Khan"]
-    live = next(c for c in studio.http("GET", "/api/screens/live")["calls"] if c["id"] == ref)
-    assert live["taken"] and live["by"] == "Amina Khan" and live["script"][-2:] == [["Amina", "Hello Sara, this is Amina."], ["Caller", "Can you do it for two thousand?"]]
+    def live() -> dict:
+        return next(c for c in studio.http("GET", "/api/screens/live")["calls"] if c["id"] == ref)
+    until(lambda: live()["script"][-2:] == [["Amina", "Hello Sara, this is Amina."], ["Caller", "Can you do it for two thousand?"]])
+    assert live()["taken"] and live()["by"] == "Amina Khan"
     # Fin has the call again, and knows what was said
     desk.send(type="left")
     assert line.wait("person")["state"] == "left"
@@ -589,6 +607,9 @@ def test_the_browser_of_the_person_drops_out_for_a_moment(studio, monkeypatch):
     time.sleep(0.4)
     desk = studio.desk(ref)
     desk.wait("together")
+    old, desk = desk, studio.desk(ref)      # they reload the page: the new connection is there before the old one is gone
+    desk.wait("together")
+    assert old.gone()
     time.sleep(0.3)
     assert len(line.of("person")) == 1      # the caller never noticed
     desk.ws.close()
@@ -621,6 +642,49 @@ def test_nobody_picks_up(studio, monkeypatch):
     e = db.one_row("SELECT * FROM escalations WHERE ref = %s", (e["ref"],))
     assert e["status"] == "resolved" and e["resolution"].startswith("Callback booked")
     assert row(ref)["escalation_ref"] is None
+
+
+def test_both_ends_hear_how_a_call_ended_while_they_are_talking(studio, monkeypatch):
+    """Microphones do not stop when somebody hangs up, and saving the call takes a moment."""
+    from app.services import app_live
+    save = app_live.AppCall._close
+    monkeypatch.setattr(app_live.AppCall, "_close", lambda self, reason: (time.sleep(0.4), save(self, reason))[1])
+
+    def talking(end: Line) -> None:
+        with contextlib.suppress(ConnectionClosed):
+            while True:
+                end.ws.send(b"\x90" * 480)
+                time.sleep(0.02)
+
+    for hangs_up in ("phone", "browser"):
+        line, ref = studio.customer().talk()
+        desk = studio.desk(ref)
+        desk.wait("together")
+        for end in (line, desk):
+            threading.Thread(target=talking, args=(end,), daemon=True).start()
+        time.sleep(0.1)
+        (line if hangs_up == "phone" else desk).send(type="end")
+        why = "you" if hangs_up == "phone" else "team"
+        assert line.wait("end")["reason"] == why
+        if hangs_up == "phone":
+            assert desk.wait("end")["reason"] == why
+        assert line.gone() and desk.gone()
+
+
+def test_open_dashboards_hear_at_once_who_is_waiting(studio):
+    t = studio.http("POST", "/api/live/alerts")
+    watching = studio.line(t["url"], {"ticket": t["ticket"]})
+    assert watching.wait("waiting")["calls"] == []
+    line, ref = studio.customer().talk()
+    line.send(type="person")
+    calls = watching.wait("waiting")["calls"]
+    assert [(c["ref"], c["name"], c["why"], c["topic"]) for c in calls] == [(ref, "Sara Ahmed", "Asked for a person", "")] and 70 < calls[0]["secs"] <= 75
+    line.send(type="stay")
+    assert watching.wait("waiting")["calls"] == []
+    # a ticket for a call does not open this, and the other way round
+    call = studio.http("POST", f"/api/live/{ref}/ticket", {"talk": False})
+    assert studio.line(t["url"], {"ticket": call["ticket"]}).wait("error")["code"] == "gone"
+    assert studio.line(call["url"], {"ticket": t["ticket"]}).wait("error")["code"] == "gone"
 
 
 def test_staying_with_fin_and_asking_when_the_studio_is_closed(studio, monkeypatch):
@@ -679,6 +743,18 @@ def test_the_team_calls_a_customer_in_the_app(studio):
     prompt = next(b for b in studio.voices.asked if b.get("response_format"))["messages"][0]["content"]
     assert "This call was not answered by Fin" in prompt
     assert sara("GET", "/calls")["calls"][0]["tag"] == "Team"
+    page = studio.http("GET", f"/api/screens/call?ref={ref}")
+    assert page["call"]["headline"] == "Amina called Sara Ahmed" and page["call"]["team"] == "Amina" and not page["call"]["fin"] and page["score"]
+    assert page["talk"][0] == 0 and page["talk"][3] > 0         # Fin said nothing, Amina did
+    # a call of which nothing was written down
+    ref = studio.http("POST", f"/api/calls/{ref}/call-back")["app"]["ref"]
+    desk, line = studio.desk(ref), sara.call(answer=ref)
+    desk.wait("together")
+    desk.send(type="end")
+    assert line.wait("end") | {"ref": ""} == {"type": "end", "reason": "team", "ref": "", "said": False}
+    until(lambda: row(ref)["title"] == "Call from Amina" and row(ref)["summary"] == "Amina Khan was on this call. There are no written words of it.")
+    page = studio.http("GET", f"/api/screens/call?ref={ref}")
+    assert page["score"] is None and page["checks"] == [] and page["mood"]["text"] == "Calm, ended neutral"
 
 
 def test_a_call_from_the_team_that_is_not_answered(studio, monkeypatch):

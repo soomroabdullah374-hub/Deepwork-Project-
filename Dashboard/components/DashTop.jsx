@@ -4,6 +4,7 @@
 // The logic class below is the design's own component logic; render() is the design's template.
 import React from 'react';
 import { DCLogic, DcLink, DcStyle, dcInterp, dcList, dcStyle } from '../lib/dc';
+import { callInApp } from '../lib/calls';
 import { NavContext } from '../lib/nav';
 import { api, screen, shareNav, toast } from '../lib/client';
 
@@ -151,6 +152,11 @@ class Component extends DCLogic {
       take: async () => {
         if (!B) return;
         const mine = { ref: B.ref, name: B.name };
+        if (B.app) {      // a customer in the app: you talk right here (lib/calls.js)
+          await callInApp(B.name, () => api('POST', '/escalations/' + encodeURIComponent(mine.ref) + '/take'));
+          screen('nav').then(shareNav).catch(() => {});
+          return;
+        }
         this.setState({ taken: mine, ringing: null });
         try {
           const r = await api('POST', '/escalations/' + encodeURIComponent(mine.ref) + '/take');

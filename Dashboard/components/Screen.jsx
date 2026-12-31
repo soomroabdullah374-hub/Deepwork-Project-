@@ -1,9 +1,11 @@
 'use client';
 /* Wraps every dashboard screen: shares the navigation data, or explains what went wrong when the screen could not load. */
 import React from 'react';
+import { watchCalls } from '@/lib/calls';
 import { NavProvider } from '@/lib/nav';
 
 export default function Screen({ nav, error, children }) {
+  React.useEffect(() => { if (nav) watchCalls(nav); }, [nav]);
   if (error) {
     return (
       <main style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#F6F4EE', fontFamily: 'Inter, Arial, sans-serif' }}>
