@@ -3,6 +3,7 @@ import { AppState, View } from 'react-native';
 import { useFonts } from 'expo-font';
 import { Stack, useRouter } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
+import { AroundCalls, lookForCall } from '@/call/around';
 import { load } from '@/lib/data';
 import { keepForLater, screenFor, takeWanted } from '@/lib/links';
 import { listenForPush, registerPush } from '@/lib/push';
@@ -40,21 +41,23 @@ function Screens() {
 
   useEffect(() => listenForPush(
     (link) => { const to = screenFor(link); if (!to) return; if (session().token) router.push(to); else keepForLater(to); },
-    () => {},
+    lookForCall,
   ), [router]);
 
   return (
     <View style={{ flex: 1, backgroundColor: token ? CREAM : NIGHT }}>
       <View style={{ flex: 1, width: '100%', maxWidth: 520, alignSelf: 'center' }}>
-        <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: CREAM } }}>
-          <Stack.Protected guard={!!token}>
-            <Stack.Screen name="(tabs)" options={{ animation: 'fade' }} />
-            {['call/index', 'call/[ref]', 'chat', 'service/[code]', 'order/[number]', 'callback', 'request', 'work'].map((name) => <Stack.Screen key={name} name={name} />)}
-          </Stack.Protected>
-          <Stack.Protected guard={!token}>
-            <Stack.Screen name="welcome" options={{ animation: 'fade', contentStyle: { backgroundColor: NIGHT } }} />
-          </Stack.Protected>
-        </Stack>
+        <AroundCalls>
+          <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: CREAM } }}>
+            <Stack.Protected guard={!!token}>
+              <Stack.Screen name="(tabs)" options={{ animation: 'fade' }} />
+              {['call/index', 'call/[ref]', 'chat', 'service/[code]', 'order/[number]', 'callback', 'request', 'work'].map((name) => <Stack.Screen key={name} name={name} />)}
+            </Stack.Protected>
+            <Stack.Protected guard={!token}>
+              <Stack.Screen name="welcome" options={{ animation: 'fade', contentStyle: { backgroundColor: NIGHT } }} />
+            </Stack.Protected>
+          </Stack>
+        </AroundCalls>
       </View>
     </View>
   );

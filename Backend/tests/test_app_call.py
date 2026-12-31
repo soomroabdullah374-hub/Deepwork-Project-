@@ -799,6 +799,8 @@ def test_a_dropped_connection(studio, monkeypatch):
     studio.say(SCRIPT[0][0])
     line.wait("order")
     line.wait("said")
+    line.send(type="ping")                      # how the app finds out that a connection is dead
+    line.wait("pong")
     line.ws.socket.close()                      # the train went into a tunnel
     time.sleep(0.3)
     line = sara.call(resume=ref)

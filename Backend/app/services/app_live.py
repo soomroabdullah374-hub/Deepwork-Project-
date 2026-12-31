@@ -17,7 +17,8 @@ What the app gets, besides sound (one JSON object a message):
   person   {state, name, ini, secs, when}     ringing, joined, nobody (nobody picked up), away (closed), stayed, left
   end      {reason, ref, said}                the call is over; its page is /call/<ref>; said: they talked at all
   error    {code, text}                       the call could not start; `text` is for the customer
-What the app sends besides sound: mute {on}, person, stay, end.
+What the app sends besides sound: mute {on}, person, stay, end, and ping every few seconds, which gets a pong back: phones
+change between Wi-Fi and mobile data, and a connection that died that way does not say so.
 
 Live calls are kept in this process's memory (LIVE), so the API runs as one process. That is plenty for a studio.
 """
@@ -1029,6 +1030,8 @@ class AppCall:
             self.stay()
         elif kind == "end":
             await self.end("you")
+        elif kind == "ping":
+            self.tell({"type": "pong"})
 
     async def serve(self, ws: WebSocket) -> None:
         """Listen to the phone until it hangs up or the connection drops."""
