@@ -427,7 +427,7 @@ def test_book_and_change_a_call_back(client, auth, phone, expo):
     assert callbacks.push_reminders() == 1 and callbacks.push_reminders() == 0
     push.send_pending()
     m = expo.sent[-1]
-    assert m["title"].endswith("calls you in 15 minutes") and m["body"] == "A price. We will call 0300 1234567." and m["data"]["link"] == "/callback"
+    assert m["title"].endswith("calls you in 15 minutes") and m["body"] == "A price. We will call 0300 1234567." and m["data"]["link"] == f"/callback?id={b['id']}"
     assert m["interruptionLevel"] == "time-sensitive"
     db.run("DELETE FROM app_push")
 

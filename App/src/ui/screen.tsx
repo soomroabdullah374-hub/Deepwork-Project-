@@ -30,15 +30,16 @@ type ScrollProps = Omit<ScrollViewProps, 'style' | 'ref' | 'onScroll'> & {
   /** pull down to ask again */ refresh?: () => Promise<unknown>; busy?: boolean;
   /** there are fields in it: the one being typed in is kept in view */ fields?: boolean;
   /** how far down it is */ onY?: (y: number) => void;
+  /** only as tall as what is in it, up to the room there is */ fit?: boolean;
 };
 
-export function Scroll({ refresh, busy = false, fields = false, onY, style, ref, ...rest }: ScrollProps) {
+export function Scroll({ refresh, busy = false, fields = false, fit = false, onY, style, ref, ...rest }: ScrollProps) {
   const own = useRef<Scroller>(null), y = useFieldInView(own, fields);
   const both = useCallback((x: Scroller | null) => { own.current = x; if (typeof ref === 'function') ref(x); else if (ref) ref.current = x; }, [ref]);
   return (
     <ScrollView ref={both} onScroll={fields || onY ? (e) => { y.current = e.nativeEvent.contentOffset.y; onY?.(y.current); } : undefined} scrollEventThrottle={32} showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
       refreshControl={refresh ? <RefreshControl refreshing={busy} onRefresh={() => void refresh()} tintColor={RUST} colors={[RUST]} /> : undefined}
-      {...rest} style={[rest.horizontal ? { flexGrow: 0, flexShrink: 0 } : { flex: 1 }, style]} />
+      {...rest} style={[rest.horizontal ? { flexGrow: 0, flexShrink: 0 } : fit ? { flexGrow: 0, flexShrink: 1 } : { flex: 1 }, style]} />
   );
 }
 

@@ -34,3 +34,5 @@ export type Message = {
 };
 export type Chat = { messages: Message[]; more: boolean; chips: string[]; greeting: string };
 export type PastCall = { ref: string; title: string; at: string; secs: number; tag: string; unsent: boolean };
+export type Booking = { id: number; ref: string; slot: string; topic: string; way: 'app' | 'phone'; phone: string; note: string };
+export type Times = { days: { date: string; slots: { t: string; taken: boolean }[] }[]; booked: Booking[]; with: string; phone: string };

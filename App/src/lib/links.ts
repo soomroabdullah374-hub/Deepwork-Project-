@@ -14,8 +14,8 @@ export function screenFor(link: string): Href | null {
     to = /^c_\d+$/.test(what) ? '/call/' + what : '/' + what;
   }
   if (!SCREENS.test(to)) return null;
-  const answer = /(?:^|&)answer=(c_\d+)(?:&|$)/.exec(query)?.[1];
-  return (to === '/call' && answer ? `/call?answer=${answer}` : to) as Href;
+  const answer = /(?:^|&)answer=(c_\d+)(?:&|$)/.exec(query)?.[1], id = /(?:^|&)id=(\d+)(?:&|$)/.exec(query)?.[1];
+  return (to === '/call' && answer ? `/call?answer=${answer}` : to === '/callback' && id ? `/callback?id=${id}` : to) as Href;
 }
 
 let wanted: Href | null = null;

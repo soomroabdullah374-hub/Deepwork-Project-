@@ -72,7 +72,7 @@ export default function Summary() {
           {c.order ? <Sent c={c} now={now} /> : <Intro c={c} />}
           {c.draft && <OrderCard key={String(!!c.order)} c={c} d={c.draft} path={path} />}
           {c.callback && (
-            <Tap to="/callback" label="Your call back" style={{ ...CARD, flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14 }}>
+            <Tap to={`/callback?id=${Number(c.callback.ref.slice(3))}`} label="Your call back" style={{ ...CARD, flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14 }}>
               <View style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: MINT, alignItems: 'center', justifyContent: 'center' }}><Icon d={I.calendar} s={16} w={2.2} c={PINE} /></View>
               <Col style={{ flex: 1 }}>
                 <T s={15} w={600}>{`Call back ${day(new Date(c.callback.slot))} at ${clock(new Date(c.callback.slot))}`}</T>

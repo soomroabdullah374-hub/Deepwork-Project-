@@ -183,7 +183,7 @@ function OrderCard({ o, more }: { o: Order; more: number }) {
 function RecentRow({ r }: { r: Recent }) {
   const [title, sub, to, icon, bg, c]: [string, string, Href, string, string, string] =
     r.kind === 'call' ? [r.title, `Call, ${day(new Date(r.at))}, ${length(r.secs)}`, `/call/${r.ref}`, I.micShort, NIGHT, PEACH]
-      : r.kind === 'callback' ? [`Call back booked, ${day(new Date(r.slot))} ${clock(new Date(r.slot))}`, `With ${r.with}${r.title ? `, about ${r.title[0]!.toLowerCase()}${r.title.slice(1)}` : ''}`, '/callback', I.calendar, MINT, PINE]
+      : r.kind === 'callback' ? [`Call back booked, ${day(new Date(r.slot))} ${clock(new Date(r.slot))}`, `With ${r.with}${r.title ? `, about ${r.title[0]!.toLowerCase()}${r.title.slice(1)}` : ''}`, `/callback?id=${r.id}`, I.calendar, MINT, PINE]
         : [r.title, `Chat, ${day(new Date(r.at))}`, '/chat', I.chat, SAND, INK];
   return (
     <Tap to={to} label={`${title}. ${sub}`} style={{ ...CARD, flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 80, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 18 }}>

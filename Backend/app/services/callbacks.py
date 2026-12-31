@@ -249,7 +249,8 @@ def push_reminders() -> int:
                 continue
             me = settings_store.owner_first_name(c)
             how = "Your phone rings inside the app." if b["way"] == "app" else f"We will call {b['phone']}."
-            sent += push.queue(c, b["user_id"], "reminder", f"{me} calls you in 15 minutes", f"{b['topic']}. {how}" if b["topic"] else how, "/callback")
+            sent += push.queue(c, b["user_id"], "reminder", f"{me} calls you in 15 minutes", f"{b['topic']}. {how}" if b["topic"] else how,
+                               f"/callback?id={b['id']}")
     return sent
 
 

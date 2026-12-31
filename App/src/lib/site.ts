@@ -33,10 +33,10 @@ export function useSite(): Site {
 
 /** "09:00" -> "9:00" */
 export const plainClock = (t: string) => t.replace(/^0(\d)/, '$1');
-/** "09:00" -> "9 am", "18:30" -> "6:30 pm" */
-export function clock12(t: string): string {
+/** "09:00" -> "9 am", "18:30" -> "6:30 pm"; `full`: "9:00 am" */
+export function clock12(t: string, full = false): string {
   const [h, m] = t.split(':').map(Number);
-  return `${h! % 12 || 12}${m ? ':' + String(m).padStart(2, '0') : ''} ${h! < 12 ? 'am' : 'pm'}`;
+  return `${h! % 12 || 12}${m || full ? ':' + String(m).padStart(2, '0') : ''} ${h! < 12 ? 'am' : 'pm'}`;
 }
 /** "Asia/Karachi" -> "Karachi" */
 export const zoneCity = (tz: string) => tz.split('/').pop()!.replace(/_/g, ' ') || 'Karachi';
@@ -86,6 +86,17 @@ export function studioNow(tz: string, ms = Date.now()) {
     return { date: d.toISOString().slice(0, 10), wd: (d.getUTCDay() + 6) % 7, h: d.getUTCHours(), m: d.getUTCMinutes(), s: d.getUTCSeconds() };
   }
 }
+
+const asUtc = (tz: string, ms: number) => { const n = studioNow(tz, ms); return Date.parse(`${n.date}T00:00:00Z`) + (n.h * 60 + n.m) * 60_000; };
+/** The moment it is `date` ("2027-01-05") and `time` ("14:00") at the studio. */
+export function studioMoment(tz: string, date: string, time: string): number {
+  const want = Date.parse(`${date}T${time}:00Z`);
+  let at = want;
+  for (let k = 0; k < 2; k++) at += want - asUtc(tz, at);     // twice, for a day on which the clocks change
+  return at;
+}
+/** Does this phone's clock show another time than the studio's? */
+export const elsewhere = (tz: string, ms = Date.now()) => { const n = studioNow(tz, ms), d = new Date(ms); return n.h !== d.getHours() || n.m !== d.getMinutes(); };
 
 /** Is the team in, until when, and otherwise when are they back? */
 export function studioOpen(site: Site, ms = Date.now()) {

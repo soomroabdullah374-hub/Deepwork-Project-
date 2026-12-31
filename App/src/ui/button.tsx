@@ -14,14 +14,14 @@ type Props = {
   h?: number; r?: number; bg?: string; c?: string; s?: number; w?: Weight; line?: string;
   /** an icon in front: its path, size and line width */ icon?: string; is?: number; iw?: number;
   /** anything else in front */ before?: ReactNode; /** the icon comes after the words */ after?: boolean;
-  busy?: boolean; off?: boolean; label?: string;
+  busy?: boolean; off?: boolean; /** not ready yet, but a tap says why */ idle?: boolean; label?: string;
   style?: StyleProp<ViewStyle>;
 };
 
-export function Button({ t, onPress, to, h = 52, r = 16, bg = CLAY, c = NIGHT, s = 16, w = 700, line, icon, is = 16, iw = 2.4, before, after = false, busy = false, off = false, label, style }: Props) {
+export function Button({ t, onPress, to, h = 52, r = 16, bg = CLAY, c = NIGHT, s = 16, w = 700, line, icon, is = 16, iw = 2.4, before, after = false, busy = false, off = false, idle = false, label, style }: Props) {
   const sign = icon ? <Icon d={icon} s={is} w={iw} c={c} /> : null;
   return (
-    <Tap to={to} onPress={onPress} label={label ?? t} disabled={busy || off} aria-busy={busy} aria-disabled={off}
+    <Tap to={to} onPress={onPress} label={label ?? t} disabled={busy || off} aria-busy={busy} aria-disabled={off || idle}
       style={[{
         minHeight: h, borderRadius: r, backgroundColor: bg, borderWidth: line ? 1 : 0, borderColor: line, flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
         gap: 8, paddingHorizontal: 14, opacity: off ? 0.5 : 1,
