@@ -3,7 +3,7 @@ import { Platform } from 'react-native';
 
 if (Platform.OS === 'android') Object.defineProperty(Platform, 'Version', { configurable: true, get: () => 36 });
 jest.mock('react-native-worklets', () => require('react-native-worklets/src/mock'));
-jest.mock('react-native-audio-api', () => require('./audio'));
+jest.mock('react-native-audio-api', () => require('./audio').audio);
 jest.mock('expo-notifications', () => require('./notifications'));
 jest.mock('expo-secure-store', () => require('./keys'));
 // the router's test tools would put an empty animation library in place of tests/animations.tsx, which uses all of the real one except the hand-over to the phone
