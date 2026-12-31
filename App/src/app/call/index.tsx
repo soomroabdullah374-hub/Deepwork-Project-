@@ -4,6 +4,7 @@ import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { useLocalSearchParams } from 'expo-router';
 import { askPerson, captions, clearCall, endCall, mute, speaker, startCall, stayWithFin, useCall, type Call, type Card, type Line, type Person } from '@/call/engine';
 import { chooses } from '@/call/sound';
+import { pick, useServices } from '@/data/services';
 import { useEvery } from '@/lib/data';
 import { changeMe, useMe } from '@/lib/session';
 import { useSite } from '@/lib/site';
@@ -19,10 +20,27 @@ import { Tap } from '@/ui/tap';
 import { H, T } from '@/ui/text';
 import { CLAY, COAL, CREAM, EDGE, GREY, INK, LEAF, LINE, MIST, NIGHT, PALE, PEACH, RIM, RUST, SKY, WHITE } from '@/ui/theme';
 
-const TRY: Record<Lang, string[]> = {
-  en: ['I need a website for my bakery', 'How much is a logo?', 'Where is order DW-2026-0042?'],
-  ur: ['مجھے اپنی بیکری کے لیے ویب سائٹ چاہیے', 'لوگو کتنے کا ہے؟', 'میرا آرڈر کہاں تک پہنچا؟'],
+type Topic = 'any' | 'call' | 'order' | 'service';
+const TRY: Record<Topic, Record<Lang, string[]>> = {
+  any: {
+    en: ['I need a website for my bakery', 'How much is a logo?', 'Where is order DW-2026-0042?'],
+    ur: ['مجھے اپنی بیکری کے لیے ویب سائٹ چاہیے', 'لوگو کتنے کا ہے؟', 'میرا آرڈر کہاں تک پہنچا؟'],
+  },
+  call: {
+    en: ['I need it a week earlier', 'Add a logo as well', 'I have a different budget'],
+    ur: ['مجھے یہ ایک ہفتہ پہلے چاہیے', 'اس کے ساتھ لوگو بھی شامل کر دیں', 'میرا بجٹ بدل گیا ہے'],
+  },
+  order: {
+    en: ['When will it be ready?', 'What happens next?', 'I want to change something'],
+    ur: ['یہ کب تک تیار ہو جائے گا؟', 'اب آگے کیا ہوگا؟', 'مجھے اس میں کچھ بدلوانا ہے'],
+  },
+  service: {
+    en: ['What do I get for the price?', 'How long does it take?', 'I would like to order it'],
+    ur: ['اس قیمت میں کیا کیا ملے گا؟', 'اس میں کتنا وقت لگے گا؟', 'مجھے یہ آرڈر کرنا ہے'],
+  },
 };
+/** What the call is about: an earlier call (to change its order), an order, or a service. */
+const topicOf = (about: string): Topic => (/^c_\d+$/.test(about) ? 'call' : /^DW-\d{4}-\d{4}$/.test(about) ? 'order' : /^[A-Z]{2,3}-\d{3}$/.test(about) ? 'service' : 'any');
 const PULSE = { '0%': { transform: [{ scale: 1 }] }, '50%': { transform: [{ scale: 1.07 }] }, '100%': { transform: [{ scale: 1 }] } };
 /** A ring of light around the button to press next. */
 const glow = (px: number) => ({
@@ -45,18 +63,20 @@ function mood(c: Call) {
 
 export default function CallScreen() {
   const c = useCall();
-  const { about, answer } = useLocalSearchParams<{ about?: string; answer?: string }>();
+  const { about = '', answer } = useLocalSearchParams<{ about?: string; answer?: string }>();
   const { settings } = useMe();
   const [lang, setLang] = useState<Lang>(settings.lang);
   const edges = useEdges(18, 6);
   const back = useBack();
   const { height } = useWindowDimensions();
+  const topic = topicOf(about), service = pick(useServices(), about);
+  const title = topic === 'call' ? 'Tell Fin what to change' : topic === 'order' ? 'How your order is doing' : service ? `Ask Fin about ${service.name}` : 'Ask Fin anything, out loud';
   const on = c.phase === 'live' || c.phase === 'over', m = mood(c), talks = m === 'fin' || m === 'you' || m === 'team';
   const who = c.person?.state === 'joined' ? c.person : null;
-  const spare = height - edges.top - edges.bottom - 558;                                   // what the rest of the screen leaves for the ring
+  const spare = height - edges.top - edges.bottom - (title.length > 28 ? 592 : 558);                                   // what the rest of the screen leaves for the ring
   const room = Math.max(130, Math.min(262, spare)), tries = spare >= 130 ? 3 : spare >= 74 ? 2 : 1;
   const size = Math.min(150, room - 40);
-  const start = () => void startCall({ lang, captions: settings.captions, about: /^c_\d+$/.test(about ?? '') ? about : undefined });
+  const start = () => void startCall({ lang, captions: settings.captions, about: topic === 'any' ? undefined : about });
   const name = who ? firstName(who.name) : 'Fin';
   const site = useSite();
 
@@ -120,7 +140,7 @@ export default function CallScreen() {
 
       {c.phase === 'off' && (
         <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ flexGrow: 1, justifyContent: 'flex-end', gap: 12, paddingHorizontal: 18, paddingBottom: edges.bottom }}>
-          <H s={28} l={34} c={CREAM} center>{about ? 'Tell Fin what to change' : 'Ask Fin anything, out loud'}</H>
+          <H s={28} l={34} c={CREAM} center>{title}</H>
           <Row role="radiogroup" aria-label="Language Fin speaks" style={{ alignSelf: 'center', padding: 4, borderRadius: 14, backgroundColor: COAL }}>
             {([['English', 'en'], ['اردو', 'ur']] as const).map(([t, l]) => (
               <Tap key={l} role="radio" aria-checked={lang === l} label={t} press={1} onPress={() => { setLang(l); if (l !== settings.lang) void changeMe({ settings: { lang: l } }).catch(() => {}); }}
@@ -133,7 +153,7 @@ export default function CallScreen() {
             <>
               <T s={12} w={600} c={PALE} style={{ marginTop: 4 }}>Try saying</T>
               <Col g={8}>
-                {TRY[lang].slice(0, tries).map((t) => (
+                {TRY[topic][lang].slice(0, tries).map((t) => (
                   <Tap key={t} label={t} press={0.94} onPress={start} style={{
                     flexDirection: lang === 'ur' ? 'row-reverse' : 'row', alignItems: 'center', gap: 10, minHeight: 48, paddingHorizontal: 14, borderRadius: 14, borderWidth: 1, borderColor: EDGE, backgroundColor: COAL,
                   }}>

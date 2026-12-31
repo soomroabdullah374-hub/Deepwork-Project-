@@ -89,7 +89,7 @@ function One({ s, d, all }: { s: Service; d: Detail; all: Service[] }) {
           )}
           <Steps s={s} />
           <Questions s={s} />
-          <Tap to="/callback" label="Rather talk to a person? Book a call back" style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 18, backgroundColor: MINT }}>
+          <Tap to={`/callback?about=${s.code}`} label="Rather talk to a person? Book a call back" style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 18, backgroundColor: MINT }}>
             <Icon d={I.calendar} s={20} w={2.2} c={PINE} />
             <T s={15} w={600} c={PINE} style={{ flex: 1 }}>Rather talk to a person? Book a call back</T>
           </Tap>
@@ -100,14 +100,14 @@ function One({ s, d, all }: { s: Service; d: Detail; all: Service[] }) {
       <Col g={10} style={{ paddingTop: 12, paddingHorizontal: 16, paddingBottom: edges.bottom, borderTopWidth: 1, borderTopColor: LINE, backgroundColor: WHITE }}>
         <Note t={wrong} />
         <Row g={10}>
-          <Tap to="/call" label="Ask Fin about this service" press={0.94} style={{ width: 54, height: 54, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: NIGHT }}><Ring size={26} line={15} turn={9000} /></Tap>
+          <Tap to={`/call?about=${s.code}`} label="Ask Fin about this service" press={0.94} style={{ width: 54, height: 54, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: NIGHT }}><Ring size={26} line={15} turn={9000} /></Tap>
           <Col style={{ flex: 1 }} aria-live="polite">
             <T f="serif" s={tight && s.cents === null ? 19 : 26} l={tight && s.cents === null ? 23 : 30} w={600} numberOfLines={2} adjustsFontSizeToFit style={{ fontVariant: ['tabular-nums'] }}>{off ? 'Paused' : total === null ? (plus ? `Quote + ${money(plus)}` : 'Quote') : money(total) + (goesOn ? ' total' : '')}</T>
             <T s={12} c={GREY}>
               {off ? 'Not taking new orders right now' : goesOn && d.unit ? `${many(d.unit)} ${s.code === CARE ? 'of care' : 'with an engineer'}` : days ? `${tight ? 'About' : 'Ready in about'} ${days} working days` : 'We confirm the date with you'}
             </T>
           </Col>
-          {off ? <Button t="Ask Fin" to="/call" h={54} r={18} bg={RUST} c={WHITE} style={{ paddingHorizontal: 22 }} />
+          {off ? <Button t="Ask Fin" to={`/call?about=${s.code}`} h={54} r={18} bg={RUST} c={WHITE} style={{ paddingHorizontal: 22 }} />
             : <Button t={s.cents === null ? 'Ask for a quote' : 'Request'} onPress={() => void request()} busy={busy} h={54} r={18} bg={RUST} c={WHITE} s={tight ? 15 : 16} style={{ paddingHorizontal: tight ? 12 : 22 }} />}
         </Row>
       </Col>

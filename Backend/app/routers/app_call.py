@@ -43,7 +43,8 @@ async def _no(ws: WebSocket, code: str, text: str) -> None:
 @router.websocket("/call")
 async def app_call(ws: WebSocket):
     """A call from the phone app. The first message: {"type": "start", "token", "lang"?} for a call with Fin, with "about"
-    to change the order of an earlier call, "answer" to pick up a call from the team, or "resume" to come back to a call."""
+    to change the order of an earlier call (its reference) or to ask about an order (its number) or a service (its code),
+    "answer" to pick up a call from the team, or "resume" to come back to a call."""
     await ws.accept()
     try:
         first = await _hello(ws)

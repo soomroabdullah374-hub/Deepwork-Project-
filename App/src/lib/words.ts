@@ -33,6 +33,9 @@ export function shortDate(d: Date, now = new Date()): string {
   return `${d.getDate()} ${MONTHS[d.getMonth()]!.slice(0, 3)}${d.getFullYear() === now.getFullYear() || Math.abs(daysAway(d, now)) < 180 ? '' : ' ' + d.getFullYear()}`;
 }
 
+/** "10 December", and the year when it is another one */
+export const longDate = (d: Date, now = new Date()) => shortDate(d, now).replace(/ [A-Z][a-z]{2}/, ` ${MONTHS[d.getMonth()]}`);
+
 /** A date without a time ("2027-01-10") as that day here. */
 export function plainDate(iso: string): Date {
   const [y, m, d] = iso.slice(0, 10).split('-').map(Number);

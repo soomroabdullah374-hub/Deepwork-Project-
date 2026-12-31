@@ -1,7 +1,8 @@
 """What Fin is told on a call in the phone app: the instructions, the tools, and the sentences that are always the same."""
+import re
 from datetime import timedelta
 
-from ..timefmt import local, now
+from ..timefmt import local, now, today_local
 from . import agent_setup, app_chat, assistant, fin_voice, knowledge
 
 RULES = """You are Fin, the voice assistant of DeepWork, a small studio in Karachi, Pakistan, that builds websites, apps, AI tools and data dashboards, edits video, animates and designs brands. You are on a voice call inside the DeepWork phone app with a customer who is signed in. Everything you write is spoken aloud by a text-to-speech voice, and they can read along.
@@ -80,9 +81,10 @@ TOOLS = [
 SCHEMAS = {t["name"]: t["input_schema"] for t in TOOLS}
 
 
-def instructions(agent: dict, user: dict, about: dict | None = None) -> str:
+def instructions(agent: dict, user: dict, about: str | None = None, page: str = "", known: str = "") -> str:
     """The same for everyone until the last part, so what the model has read before can be used again. `about`: the order
-    from an earlier call that they want to change."""
+    from an earlier call that they want to change. `page`: the order or the service whose page they called from, and what
+    is `known` about it."""
     rules = {**agent, "rules": [r for r in agent.get("rules", []) if r.get("code") != "E8"]}   # every order goes to a person anyway
     docs = knowledge.live_docs()
     kb = "\n\n".join(f'<document title="{d["title"]}">\n{d["body"].strip()}\n</document>' for d in docs)
@@ -92,6 +94,8 @@ def instructions(agent: dict, user: dict, about: dict | None = None) -> str:
     if about:
         out += ("\n\n<earlier_call>\nThey called about this order before, and came back to change it before sending it to the team. You have it in front "
                 f"of you as the card:\n{about}\nAsk what they would like to change, and call note_order with the change.\n</earlier_call>")
+    if page:
+        out += f"\n\n<on_their_screen>\nThey started this call from the app's page of {page}, so that is what \"it\" and \"this\" mean until they talk about something else. {known}".rstrip() + "\n</on_their_screen>"
     return out
 
 
@@ -101,6 +105,8 @@ LINES = {
     "en": {
         "hello": "Hi{name}, Fin here from DeepWork. How can I help today?",
         "again": "Hi{name}, Fin here again. What would you like to change?",
+        "order": "Hi{name}, Fin here. {news} Is there anything else you would like to know?",
+        "service": "Hi{name}, Fin here. What would you like to know about {service}?",
         "still": "Are you still there?",
         "quiet": "I can't hear you, so I'll end the call here. Call me again any time. Goodbye.",
         "noted": "I'll end the call here. You can check the order on the next screen. Goodbye.",
@@ -123,6 +129,8 @@ LINES = {
     "ur": {
         "hello": "السلام علیکم{name}، یہ ڈیپ ورک سے فِن ہے۔ آج آپ کی کیا مدد کی جا سکتی ہے؟",
         "again": "السلام علیکم{name}، یہ پھر سے فِن ہے۔ آپ کیا بدلنا چاہیں گے؟",
+        "order": "السلام علیکم{name}، یہ فِن ہے۔ {news} اور کچھ جاننا ہے؟",
+        "service": "السلام علیکم{name}، یہ فِن ہے۔ {service} کے بارے میں کیا جاننا ہے؟",
         "still": "کیا آپ لائن پر ہیں؟",
         "quiet": "آپ کی آواز نہیں آ رہی، اس لیے کال یہیں ختم کرتے ہیں۔ جب چاہیں دوبارہ کال کریں۔ خدا حافظ۔",
         "noted": "کال یہیں ختم کرتے ہیں۔ اگلی اسکرین پر آپ اپنا آرڈر دیکھ سکتے ہیں۔ خدا حافظ۔",
@@ -143,12 +151,42 @@ LINES = {
         "book_callback": "ایک لمحہ، ابھی بک کرتے ہیں۔",
     },
 }
+# How an order is doing, for each of the app's five steps; after that delivered, cancelled and the date
+NEWS = {
+    "en": ["{whose} order for {name} is with the team, who confirm it within one working day.", "{whose} order for {name} is confirmed, and the kick-off call is next.",
+           "{whose} order for {name} is in progress, at step 3 of 5.", "{whose} order for {name} is ready for review.", "", "{whose} order for {name} was delivered{on}."],
+    "ur": ["{name} کا آرڈر ٹیم کے پاس ہے، اور ایک کاروباری دن کے اندر اس کی تصدیق کی جائے گی۔", "{name} کے آرڈر کی تصدیق ہو گئی ہے، اور اگلا مرحلہ کِک آف کال ہے۔",
+           "{name} کے آرڈر پر کام جاری ہے، اور یہ پانچ میں سے تیسرا مرحلہ ہے۔", "{name} کا آرڈر جائزے کے لیے تیار ہے۔", "", "{name} کا آرڈر{on} مکمل ہو گیا تھا۔"],
+}
+CANCELLED = {"en": "{whose} order for {name} was cancelled.", "ur": "{name} کا آرڈر منسوخ ہو گیا تھا۔"}
+DUE = {"en": " It should be finished around {date}.", "ur": " امید ہے کہ یہ {date} تک مکمل ہو جائے گا۔"}
+MONTHS_UR = ["جنوری", "فروری", "مارچ", "اپریل", "مئی", "جون", "جولائی", "اگست", "ستمبر", "اکتوبر", "نومبر", "دسمبر"]
 DAYS = {"en": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"], "ur": ["پیر", "منگل", "بدھ", "جمعرات", "جمعہ", "ہفتہ", "اتوار"]}
 
 
 def line(key: str, lang: str, **values) -> str:
     name = values.pop("name", "")
     return LINES[lang][key].format(name=f" {name}" if name else "", **values)
+
+
+def news(v: dict, lang: str) -> str:
+    """How an order (app_orders.find) is doing, to read out when they call from its page. The team writes its notes in
+    English, so an Urdu call does not begin with one; Fin knows it and tells them when they ask."""
+    words = {"whose": "Your" if v["mine"] else "The", "name": v["name"], "on": ""}
+    if v["status"] == "Cancelled":
+        return CANCELLED[lang].format(**words)
+    done, day = v["step"] >= 5, lambda d: f"{d.day} {MONTHS_UR[d.month - 1]}" if lang == "ur" else app_chat._day(d)
+    if done and v["at"][4]:
+        words["on"] = f" {day(local(v['at'][4]))} کو" if lang == "ur" else f" on {day(local(v['at'][4]))}"
+    out = NEWS[lang][v["step"]].format(**words)
+    if v["note"] and lang == "en" and not done:
+        text = re.sub(r":?\s*https?://\S+?(?=[.,;!?]?(?:\s|$))", "", " ".join(v["note"]["text"].split()))     # a link is not for reading out
+        if len(text) > 260:
+            text = (re.match(r".{40,260}[.!?](?=\s)", text) or re.match(r".{40,260}(?=\s)", text) or re.match(r".{0,260}", text)).group()
+        out += f" The latest from {v['note']['by'].split(' ')[0]}: {text}" + ("" if text[-1:] in ".!?" else ".")
+    if v["due"] and 0 < v["step"] < 5 and v["due"] >= today_local():
+        out += DUE[lang].format(date=day(v["due"]))
+    return out
 
 
 def open_now(days: list) -> bool:

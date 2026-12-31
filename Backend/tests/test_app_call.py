@@ -7,6 +7,7 @@ import threading
 import time
 import warnings
 from contextlib import contextmanager
+from datetime import timedelta
 
 import httpx
 import pytest
@@ -531,6 +532,50 @@ def test_changing_the_order_of_an_earlier_call(studio):
     line.wait("end")
     assert row(third)["draft"]["items"] == [{"code": "WEB-001", "qty": 1}] and row(third)["draft"]["business"] == "Bloom Bakery"
     assert row(first)["draft"] == {} and row(first)["analysis"]["continued_in"] == third
+
+
+def test_calling_from_the_page_of_an_order_or_a_service(studio):
+    """"Ask Fin for an update. Fin reads this order out to you", and "Ask Fin about this service"."""
+    from app import db
+    from app.services import app_chat, app_orders, app_prompt
+    from app.timefmt import today_local
+    sara = studio.customer()
+    number = sara("POST", "/requests/service", {"code": "WEB-002"})["number"]
+    line, ref = sara.talk(about=number)
+    first = "Hi Sara, Fin here. Your order for Business Website is with the team, who confirm it within one working day. Is there anything else you would like to know?"
+    assert " ".join(m["text"] for m in line.of("say")) == first
+    studio.voices.replies = ["Yes, by bank transfer."]
+    studio.say("Can I pay half first?")
+    line.heard("Yes, by bank transfer.")
+    told = studio.grok()[-1]["messages"][0]["content"]
+    assert f"They started this call from the app's page of order {number}" in told and told.count("<on_their_screen>") == 1
+    line.send(type="end")
+    line.wait("end")
+    assert row(ref)["analysis"]["checked_order"] == number
+    # further on: the team's last note without its link, and the date
+    oid = db.one_row("UPDATE orders SET status = 'In review', due_date = %s WHERE number = %s RETURNING id", (today_local() + timedelta(days=9), number))["id"]
+    db.run("INSERT INTO order_events (order_id, kind, text, actor) VALUES (%s, 'note', %s, 'Amina Khan')",
+           (oid, "The home page is ready: https://files.example.com/home-1.pdf. Look at the photos first"))
+    me = db.one_row("SELECT * FROM app_users WHERE id = %s", (sara.id,))
+    v, day = app_orders.find(me, number), app_chat._day(today_local() + timedelta(days=9))
+    assert app_prompt.news(v, "en") == ("Your order for Business Website is ready for review. The latest from Amina: The home page is ready. Look at the photos first. "
+                                        f"It should be finished around {day}.")
+    ur = app_prompt.news(v, "ur")
+    assert ur.startswith("Business Website کا آرڈر جائزے کے لیے تیار ہے۔ امید ہے کہ یہ ") and "Amina" not in ur
+    long = v | {"note": v["note"] | {"text": "One sentence that says enough to stop after it. " + "Then many more words " * 20}, "due": None}
+    assert app_prompt.news(long, "en").endswith("The latest from Amina: One sentence that says enough to stop after it.")
+    assert app_prompt.news(v | {"due": today_local() - timedelta(days=2), "note": None}, "en") == "Your order for Business Website is ready for review."     # late: no promise
+    assert app_prompt.news(v | {"status": "Cancelled"}, "en") == "Your order for Business Website was cancelled."
+    # someone else's order: only what its number shows everyone
+    omar = studio.customer("Omar Ali", "omar@pages.example", lang="ur")
+    line, _ = omar.talk(about=number)
+    assert "Business Website کا آرڈر جائزے کے لیے تیار ہے۔" in " ".join(m["text"] for m in line.of("say"))
+    # a service, one that does not exist, and an order that does not exist
+    line, _ = sara.talk(about="VID-001")
+    assert " ".join(m["text"] for m in line.of("say")) == "Hi Sara, Fin here. What would you like to know about Short-form Reel Pack?"
+    for nothing in ("XYZ-001", "DW-2020-0001", "DROP"):
+        line, _ = sara.talk(about=nothing)
+        assert line.of("say")[0]["text"] == "Hi Sara, Fin here from DeepWork."
 
 
 # ---------------------------------------------------------------- a person from the team

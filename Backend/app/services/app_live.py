@@ -1321,8 +1321,20 @@ class AppCall:
         rows = [("Services", items), ("Business", self.draft.get("business")), *details, ("Live by", self.draft.get("live_by")), ("Notes", self.draft.get("notes"))]
         return "\n".join(f"{k}: {v}" for k, v in rows if v)
 
+    def _page(self, about: str) -> tuple[str, dict, tuple] | None:
+        """The page of the app they called from, when it is an order's or a service's: Fin's first sentence, the words that
+        go into it, and what the model is told."""
+        if s := self.catalogue.get(about):
+            return "service", {"service": app_orders.short_name(s["name"])}, (f"the service {s['code']}, {s['name']}",)
+        if about.startswith("DW-") and (v := app_orders.find(self.user, about)):
+            self.checked = v["number"]
+            return "order", {"news": app_prompt.news(v, self.lang)}, (
+                f"order {v['number']}", app_chat.order_line(v) + ("" if v["mine"] else " It is not on their own account: say nothing else about it."))
+        return None
+
     async def open(self, ws: WebSocket, about: str = "") -> None:
-        """Connect the caller to Fin. Raises Refused when that is not possible right now."""
+        """Connect the caller to Fin. `about`: an earlier call whose order they want to change, or the number of the order
+        or the code of the service whose page they called from. Raises Refused when that is not possible right now."""
         self.catalogue = {s["code"]: s for s in await asyncio.to_thread(assistant.catalogue)}
         ears = speech.Listener(self.heard, self._lost, rate=speech.HEAR_RATE, langs=self._langs(), terms=self._terms())
         listening, recorded = await asyncio.gather(ears.open(), asyncio.to_thread(self._record, about), return_exceptions=True)
@@ -1331,7 +1343,8 @@ class AppCall:
                 if isinstance(bad, BaseException):
                     raise bad
             order = self._take_over_draft(recorded) if recorded else None
-            self.system = await asyncio.to_thread(app_prompt.instructions, self.agent, self.user, order)
+            page = await asyncio.to_thread(self._page, about)
+            self.system = await asyncio.to_thread(app_prompt.instructions, self.agent, self.user, order, *(page[2] if page else ()))
         except Exception as e:
             _later(ears.close())
             if self.ref:
@@ -1348,7 +1361,8 @@ class AppCall:
         self.tell({"type": "ready", "ref": self.ref, "name": self.name, "lang": self.lang, "resumed": False})
         if order:
             self.tell(self._card())
-        self.say("again" if order else "hello", name=self.name)
+        hello, words = ("again", {}) if order else page[:2] if page else ("hello", {})
+        self.say(hello, name=self.name, **words)
         self._go(self._watch())
 
     async def pick_up(self, ws: WebSocket) -> None:

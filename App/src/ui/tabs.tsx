@@ -18,8 +18,8 @@ const BREATH = {
   '0%': { boxShadow: '0 0 0 0px rgba(217,119,87,0.45)' }, '60%': { boxShadow: '0 0 0 9px rgba(217,119,87,0)' }, '100%': { boxShadow: '0 0 0 0px rgba(217,119,87,0.45)' },
 };
 
-/** The bar at the bottom; its middle is the ring that calls Fin. */
-export function Tabs({ active }: { active: TabName }) {
+/** The bar at the bottom; its middle is the ring that calls Fin. `over`: on a screen that lies on top of the tabs. */
+export function Tabs({ active, over = false }: { active: TabName; over?: boolean }) {
   const router = useRouter();
   const below = useSafeAreaInsets().bottom;
   return (
@@ -40,7 +40,7 @@ export function Tabs({ active }: { active: TabName }) {
           );
         }
         return (
-          <Tap key={id} label={label} role="tab" aria-selected={on} press={1} onPress={() => router.navigate(href)}
+          <Tap key={id} label={label} role="tab" aria-selected={on} press={1} onPress={() => (over ? router.dismissTo(href) : router.navigate(href))}
             style={{ flex: 1, alignItems: 'center', justifyContent: 'flex-end', gap: 3, minHeight: 48 }}>
             <Icon d={icon} c={c} />
             <T s={11} w={on ? 600 : 500} c={c}>{label}</T>

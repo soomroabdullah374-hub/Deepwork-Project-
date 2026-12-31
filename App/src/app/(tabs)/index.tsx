@@ -47,7 +47,7 @@ export default function Home() {
         <Row g={10}>
           <Logo size={20} />
           <Grow />
-          <Tap to="/orders" label={data?.new ? `Updates, ${data.new} new` : 'Updates'} style={{ ...CARD, width: 46, height: 46, borderRadius: 14, alignItems: 'center', justifyContent: 'center' }}>
+          <Tap to="/orders?see=updates" label={data?.new ? `Updates, ${data.new} new` : 'Updates'} style={{ ...CARD, width: 46, height: 46, borderRadius: 14, alignItems: 'center', justifyContent: 'center' }}>
             <Icon d={I.bell} s={19} />
             {!!data?.new && <View style={{ position: 'absolute', top: 10, right: 11, width: 8, height: 8, borderRadius: 4, backgroundColor: RUST, boxShadow: `0 0 0 2px ${WHITE}` }} />}
           </Tap>
