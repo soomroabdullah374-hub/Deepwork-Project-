@@ -1,6 +1,6 @@
 # DeepWork backend
 
-Python API for the DeepWork website (`Webapp/`) and the owner dashboard (`Dashboard/`). It stores everything in Postgres (Neon), answers website chat and phone calls with Claude, sends email from a Gmail account (or Resend), and takes calls with Twilio.
+Python API for the DeepWork website (`Webapp/`), the owner dashboard (`Dashboard/`) and the customers' phone app (`App/`). It stores everything in Postgres (Neon), holds Fin's calls inside the app (AssemblyAI hears, Grok answers, ElevenLabs speaks), answers the typed chat, sends email from a Gmail account (or Resend) and notifications to the app. A normal phone line with Twilio is optional.
 
 ## Run it
 
@@ -15,38 +15,75 @@ cp .env.example .env        # then fill in DATABASE_URL and SECRET_KEY at least
 - `scripts.migrate` creates the tables and loads the service catalogue, the knowledge base and the default settings. Without `--demo` the dashboard starts empty: no orders or calls, the agent at version 1, no website changes yet. `--demo` also loads the design's sample orders, calls, emails and two extra knowledge documents, and the made-up history on the Agent and Website screens. They are marked `demo` and are never emailed. Remove them with `python -m scripts.clear_demo` (versions activated since stay).
 - The starting knowledge documents describe the studio as the design does, team names included. Edit them on the Knowledge screen if yours differ: Fin answers from them.
 - New orders name the first owner as their coordinator. Orders over the Large order amount (rule E8 on the Agent screen) wait for a person; `AUTO_ORDER_LIMIT_CENTS` applies only if that rule has no amount.
-- Until the owner sets the studio's number on the Website screen, the website and the email footer show the Twilio number (`TWILIO_PHONE_NUMBER`) if there is one, else the design's sample number.
 - The first owner account is created on start-up from `ADMIN_EMAIL` and `ADMIN_PASSWORD`. Add more people with `python -m scripts.create_user email "Name" --role Staff`, or invite them from Settings in the dashboard.
 - `GET /api/health` shows which services are switched on.
+- Run it as **one process** (no `--workers`, one instance at the host). Calls that are going on live in its memory, and the people who listen in or join from the dashboard have to reach the same process. Restarting it ends the calls that are going on. The host has to allow WebSockets, serve https, and not put the service to sleep.
 
 The API works without any outside service keys:
 
 | Missing key | What happens |
 |---|---|
-| `ANTHROPIC_API_KEY` | The website assistant uses built-in answers. Fin does not answer calls; calls go to the owner's phone or to voicemail. |
-| No email account | Emails are saved in the log as Queued and go out once you connect a Google account (dashboard, Settings > Email sending). |
-| `TWILIO_*` | No phone line, no text messages, no call alerts. |
+| `ASSEMBLYAI_API_KEY`, `ELEVENLABS_API_KEY`, or both `XAI_API_KEY` and `ANTHROPIC_API_KEY` | No calls in the app. The app says so and offers the chat and a call back. |
+| Both `XAI_API_KEY` and `ANTHROPIC_API_KEY` | The typed chat uses built-in answers. One of the two is enough for the chat and for calls in the app. |
+| No email account | Emails are saved in the log as Queued and go out once you connect a Google account (dashboard, Settings > Email sending). Until then nobody can sign in to the app with a code. |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | The app does not offer "Continue with Google". |
+| `TWILIO_*` | No phone line, no text messages, no call alerts to the owner's phone. |
 
 ## Prices on the website
 
 The website reads the dashboard's catalogue with the site settings (`GET /api/public/site`, `services`), so a price,
 lead time or availability changed on the Catalogue screen shows on every page within about 30 seconds: the header menu,
-the home page, Pricing, Services, each service page, the project form and the chat. A paused service is published
+the home page, Pricing, Services, each service page, the project form, the chat and the phone app. A paused service is published
 without its price and reads "Paused". The project form prices each choice from the lowest catalogue price behind it
 (`PROJECT_TYPES` in `app/routers/public.py`). Until the API answers, the website shows the design's own prices.
+
+## Calls in the app
+
+1. The app opens a secure WebSocket to this API (`/api/app/call`). No phone number is involved, on either side.
+2. The microphone's sound streams up; AssemblyAI turns it into text while the customer talks.
+3. Grok writes Fin's reply from the price list, the knowledge base and the customer's own orders. Without a Grok key Claude does.
+4. ElevenLabs speaks the reply sentence by sentence, and it plays while the rest is still being written.
+5. What Fin notes down fills the order card in the app. After the call the customer checks it and sends it to the team.
+
+Set `ASSEMBLYAI_API_KEY`, `XAI_API_KEY`, `ELEVENLABS_API_KEY` and `PUBLIC_API_URL` (the public **https** address of this API).
+
+- **A person from the team** follows a call on the dashboard's Live screen and can join it with the microphone of their browser. When a customer asks for a person, the dashboard rings for 75 seconds; if nobody picks up, or the studio is closed, Fin offers a call back. The team can also ring a customer in the app from the inbox and from a booked call back. When the app is closed, a notification with a ringing sound arrives.
+- **Limits**: a call lasts 45 minutes at most and a customer can talk to Fin for two hours a day, so a forgotten phone does not run up a bill. A lost connection has 20 seconds to come back to the same call.
+- **Urdu** uses another voice model (`APP_VOICE_MODEL_URDU`), which has no setting for the speed. `APP_VOICE_URDU` gives Urdu a voice of its own.
+- **Recordings** are kept only for customers who allow it in the app's account, for 30 days.
+- The styles on the dashboard's Agent screen use the voices in `VOICE_WARM`, `VOICE_BRIGHT` and `VOICE_CALM` (ElevenLabs voice ids).
+
+## Signing in to the app, and notifications
+
+Customers sign in with a six-digit code by email or with Google. For Google, make an OAuth client of the type "Web
+application" in the Google Cloud console, with `<PUBLIC_API_URL>/api/app/auth/google/callback` as an authorized redirect URI,
+and set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. Orders and messages with the same, confirmed email address show up in
+the account by themselves.
+
+Notifications (order updates, answers from the team, reminders 15 minutes before a call back, calls from the team) go out through
+Expo's push service and need no key here. `App/README.md` says what the builds of the app need.
 
 ## What is where
 
 | Path | What it does |
 |---|---|
-| `app/routers/public.py` | Website: order tracking, project requests, contact form, call back booking, the assistant, catalogue and site text |
+| `app/routers/public.py` | Website: order tracking, project requests, contact form, the app link, the assistant, catalogue and site text |
+| `app/routers/app_api.py` | The phone app: sign-in, account, orders, requests, call backs, chat, past calls |
+| `app/routers/app_call.py` | The phone app's calls: the WebSocket, and calls from the team that ring in the app |
 | `app/routers/auth.py` | Dashboard sign-in, password change, team invites |
 | `app/routers/screens.py` | Read-only data for each dashboard screen, in the shapes the screens were designed with |
 | `app/routers/actions.py` | Everything the dashboard changes: orders, escalations, inbox replies, knowledge base, catalogue, Fin's settings, website text, team and alerts |
 | `app/routers/voice.py` | Twilio webhooks and the ConversationRelay WebSocket |
 | `app/routers/mail_setup.py` | The dashboard's email setup screen: the live test, saving and removing the account |
-| `app/services/fin_voice.py` | Fin on the phone: the conversation with Claude, its tools (price list, orders, call backs, hand-over), the live view and the call summary |
-| `app/services/assistant.py` | Fin on the website chat |
+| `app/services/app_live.py` | A call in the app from start to end, with everybody who is in it |
+| `app/services/app_prompt.py` | What Fin is told on those calls, its tools, and the sentences that are always the same |
+| `app/services/speech.py`, `spoken.py`, `call_audio.py` | Hearing and speaking; how amounts and numbers are read out; the recording |
+| `app/services/llm.py` | Which AI writes Fin's words, and how each one is asked |
+| `app/services/app_calls.py`, `app_chat.py`, `app_orders.py`, `app_users.py`, `app_auth.py` | The app's past calls, chat, orders, account and sign-in |
+| `app/services/callbacks.py` | Call backs: free times, booking, moving, reminders |
+| `app/services/push.py` | Notifications to the app |
+| `app/services/fin_voice.py` | Fin on a Twilio phone line: the conversation with Claude, its tools (price list, orders, call backs, hand-over), the live view and the call summary |
+| `app/services/assistant.py` | The website's chat |
 | `app/services/email.py` | Email queue, sending, delivery webhooks and every email the system sends |
 | `app/services/mail_account.py` | The Google account emails go out from: the test, the encrypted app password, the daily limit |
 | `app/services/email_types.py` | The 11 kinds of email and their words, as the setup screen previews them |
@@ -56,12 +93,14 @@ without its price and reads "Paused". The project form prices each choice from t
 | `app/services/busy_line.py` | Every line busy: the caller is promised a call back, and Fin rings them when a line comes free |
 | `migrations/` | `001_schema.sql` tables, `002_seed.sql` reference data, `003_demo.sql` sample data |
 
-## Phone calls (Twilio)
+## A normal phone line (Twilio, optional)
+
+The app needs none of this. It adds a number that people can ring from any phone, answered by Fin with Claude.
 
 1. Buy a voice number in Twilio and finish the ConversationRelay onboarding in the Twilio Console (Voice > ConversationRelay).
 2. Set `PUBLIC_API_URL` to the public **https** address of this API. Twilio needs `wss://` for the live conversation.
 3. In the number's settings, set "A call comes in" to Webhook, `POST https://YOUR-API/api/voice/incoming`.
-4. Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER` and `OWNER_PHONE` (where hand-overs and alerts ring).
+4. Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`, `OWNER_PHONE` (where hand-overs and alerts ring) and `ANTHROPIC_API_KEY`.
 
 Fin follows the rules on the dashboard's Agent screen. When a rule says a person should take over, the call is put through to `OWNER_PHONE` during opening hours, and otherwise Fin promises a call back. Pausing Fin sends new calls straight to the owner, or to voicemail when there is no owner phone. Each call's transcript, details and summary appear under Calls.
 
@@ -69,7 +108,7 @@ Fin talks to five callers at once, as the Live screen shows. A sixth caller hear
 
 ## Claude
 
-The website assistant and Fin use `claude-opus-5-5` at `low` effort, so replies stay quick. Server-side fallbacks are on (`ANTHROPIC_FALLBACKS=true`): if Claude declines a request, a fallback model answers instead. Set it to `false` to turn that off.
+The typed chat, the notes after a call and Fin on a Twilio line use `claude-opus-5-5` at `low` effort, so replies stay quick. Without a Claude key, Grok writes the chat and the notes. Server-side fallbacks are on (`ANTHROPIC_FALLBACKS=true`): if Claude declines a request, a fallback model answers instead. Set it to `false` to turn that off.
 
 ## Email
 
@@ -99,4 +138,4 @@ The tests need an empty Postgres database they can wipe:
 TEST_DATABASE_URL=postgresql://postgres@localhost:5432/deepwork_test .venv/bin/python -m pytest
 ```
 
-The phone tests replace Twilio and Claude with fakes, so they run without keys.
+The tests replace Twilio, Claude, Grok, AssemblyAI, ElevenLabs, Google and Expo with stand-ins, so they run without keys and call nobody.

@@ -11,6 +11,11 @@ import type { ExpoConfig } from 'expo/config';
 const id = process.env.APP_ID || 'com.deepwork.client';
 const project = process.env.EAS_PROJECT_ID;
 const site = (process.env.EXPO_PUBLIC_SITE_URL || '').replace(/^https:\/\//, '').replace(/\/.*$/, '');
+// a build for the stores or for testers that does not know the API could never sign anyone in
+const build = process.env.EAS_BUILD_PROFILE;
+if (build && build !== 'development' && !/^https:\/\//.test(process.env.EXPO_PUBLIC_API_URL || '')) {
+  throw new Error('Set EXPO_PUBLIC_API_URL to the https address of the DeepWork API before building the app (see App/README.md).');
+}
 const microphone = 'Fin listens while you are on a call. The microphone is off the rest of the time.';
 
 const config: ExpoConfig = {
