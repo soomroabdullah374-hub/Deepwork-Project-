@@ -89,7 +89,7 @@ def instructions(agent: dict, user: dict, about: str | None = None, page: str = 
     docs = knowledge.live_docs()
     kb = "\n\n".join(f'<document title="{d["title"]}">\n{d["body"].strip()}\n</document>' for d in docs)
     out = (RULES.format(style=agent_setup.manner(agent), rules=fin_voice._rules_text(rules), hours=fin_voice._hours_text())
-           + f"\n<price_list>\n{fin_voice._price_list(assistant.catalogue())}\n</price_list>\n\n<knowledge_base>\n{kb}\n</knowledge_base>\n\n"
+           + f"{assistant.phone_rule()}\n\n<price_list>\n{fin_voice._price_list(assistant.catalogue())}\n</price_list>\n\n<knowledge_base>\n{kb}\n</knowledge_base>\n\n"
            + f"<customer>\n{app_chat._about(user)}" + (f"\nTheir business: {user['business']}." if user.get("business") else "") + "\n</customer>")
     if about:
         out += ("\n\n<earlier_call>\nThey called about this order before, and came back to change it before sending it to the team. You have it in front "

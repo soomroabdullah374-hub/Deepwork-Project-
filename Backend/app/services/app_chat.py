@@ -239,6 +239,10 @@ def _fixed(user: dict, q: str) -> dict | None:
 
 def _rules(user: dict, q: str) -> dict:
     """Without a language model: the website's rule-based answers, in the app's words."""
+    if assistant.ASKS_NUMBER.search(q.lower()):
+        phone = settings_store.public_phone()
+        return {"text": f"Our phone number is {phone}. You can also tap Call to talk to me here, at any hour." if phone else
+                "We don't have a number to dial. Tap Call to talk to me here in the app, at any hour."}
     a = assistant.rules_or_kb(q)
     if a.get("person"):
         return {"person": True}

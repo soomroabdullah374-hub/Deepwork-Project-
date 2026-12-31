@@ -34,7 +34,7 @@ INSERT INTO knowledge_docs (title, kind, status, body, chunks, updated_at, updat
 - Prices are in US dollars. Every service has a starting price on the public price list.
 - A person confirms a fixed, written quote before any work starts. If the scope changes, the customer approves the new price first.
 - We take bank transfer. Half of the price (a 50% advance) is paid to start the work, and the rest is paid on delivery.
-- Fin, the phone assistant, never asks for card details or passwords.
+- Fin, the automated assistant, never asks for card details or passwords.
 
 Refunds
 - The advance is refundable in full before work begins, less any third-party costs (for example stock footage or fonts we already bought).
@@ -73,15 +73,15 @@ The team
 - Mahnoor Ali, video editor
 - Ahsan Sheikh, motion designer
 - Laiba Noor, graphic designer
-- Fin, the automated phone assistant
+- Fin, the automated assistant
 
-Fin answers the phone at any hour, every day. Fin says it is an automated assistant at the start of every call and that the call is recorded. Recordings are kept for 90 days, then deleted.
+Fin takes calls in the free DeepWork app, for Android and iPhone, at any hour, every day. Calls go over the internet, and the Get the app page on the website has both downloads. Fin says it is an automated assistant at the start of every call and that the call is recorded. Recordings are kept for 90 days, then deleted.
 
 Studio hours (Pakistan time): Monday to Friday 09:00 to 18:00, Saturday 10:00 to 15:00, closed on Sunday. Fin still takes orders and answers questions when the studio is closed.
 
-Phone: +92 21 0000 0000. We work with clients across Pakistan and abroad, mostly over calls and email, and bill in US dollars. Visits to the studio are optional.
+We work with clients across Pakistan and abroad, mostly over calls and email, and bill in US dollars. Visits to the studio are optional.
 
-Every order, by phone or on the web, gets a confirmation email with its order number. A person reviews every order within one working day, and one coordinator keeps the customer posted until delivery.
+Every order, from a call, the app or the website, gets a confirmation email with its order number. A person reviews every order within one working day, and one coordinator keeps the customer posted until delivery.
 ', 9, now(), '' WHERE NOT EXISTS (SELECT 1 FROM knowledge_docs WHERE title = 'Company profile');
 INSERT INTO knowledge_docs (title, kind, status, body, chunks, updated_at, updated_by) SELECT 'Website FAQs (12)', 'FAQ', 'Live', 'Is Fin a real person? No. Fin is an automated assistant and says so at the start of every call. If you ask for a person, or Fin is unsure, the call goes to our team.
 What does a project cost? Every service has a starting price on the pricing page. Fin quotes from the same list, and a person confirms the final quote before work starts.
@@ -90,8 +90,8 @@ Can I change my order after the call? Yes. Reply to your confirmation email, or 
 Do you work with clients outside Pakistan? Yes. We work across time zones and bill in US dollars.
 Can I get a price before I commit? Yes. Fin quotes from the public price list during the call, and a person confirms a written, fixed price before any work starts.
 What should I have ready before I call? Just a rough idea of what you need, who it is for and when you need it. Examples you like help, but are not required.
-How do I track my order? Use the order number from your confirmation email (for example DW-2026-0042) on the Track your order page, or ask Fin.
-Can someone call me back? Yes. Book a call-back on the website and pick a time on a working day.
+How do I track my order? Use the order number from your confirmation email (for example DW-2026-0042) on the Track your order page, open Orders in the app, or ask Fin.
+Can someone call me back? Yes. Book a call back in the DeepWork app and pick a time on a working day. It rings right in the app.
 Where are you based? In Clifton, Karachi, Pakistan. Most of our work happens over calls and email, so you never need to visit.
 Who owns the work? You do. Source files, code and footage are yours on final payment.
 How do I pay? By bank transfer: half to start, the rest on delivery.

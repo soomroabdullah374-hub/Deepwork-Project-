@@ -216,7 +216,8 @@ def public_catalogue():
 def site_settings(response: Response):
     """Website texts the owner edits in the dashboard (headline, phone number, notice bar, which sections show) and,
     for the green line above the headline, how many callers are talking to Fin and whether Fin is answering at all.
-    "owner" is the first name the forms promise a reply from ("Amina will call you")."""
+    "owner" is the first name the forms promise a reply from ("Amina will call you"); "phone" is empty while the studio
+    has no phone number of its own, because calls happen in the app."""
     w = settings_store.get("website")
     live = db.one_row("SELECT count(*) AS n FROM calls WHERE status = 'live' AND NOT analysis ? 'team_call'")["n"]
     response.headers["Cache-Control"] = "public, max-age=10"

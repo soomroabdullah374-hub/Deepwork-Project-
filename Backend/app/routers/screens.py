@@ -48,15 +48,13 @@ def nav_data(user: dict) -> dict:
             (SELECT count(*) FROM escalations WHERE status IN ('open', 'taken')) AS escalations,
             (SELECT count(*) FROM orders WHERE status IN ('New', 'Needs review')) AS orders,
             (SELECT count(*) FROM inbox_messages WHERE status = 'open') AS inbox""").fetchone()
-        top = top_data(c, user, r)
+        minutes = _minutes(c)
+        top = top_data(c, user, r, minutes)
         p = c.execute("""SELECT (SELECT count(*) FROM calls WHERE started_at > now() - interval '14 days') AS calls,
                                 (SELECT count(*) FROM orders WHERE call_ref IS NOT NULL AND status <> 'Cancelled'
                                    AND created_at > now() - interval '14 days') AS phone""").fetchone()
-        month0 = local_midnight(today_local().replace(day=1))
-        used = c.execute("SELECT coalesce(sum(duration_sec), 0) AS s FROM calls WHERE started_at >= %s", (month0,)).fetchone()["s"]
     s = get_settings()
     agent = settings_store.get("agent")
-    biz = settings_store.get("business")
     paused_until = agent.get("paused_until")
     paused = False
     if paused_until:
@@ -64,21 +62,26 @@ def nav_data(user: dict) -> dict:
             paused = datetime.fromisoformat(paused_until) > now()
         except ValueError:
             paused = False
-    t = today_local()
-    nxt = (t.replace(day=28) + timedelta(days=4)).replace(day=1)
-    used_min = round(used / 60)
-    pace = round(used_min / t.day * (nxt - t.replace(day=1)).days) if t.day else used_min
-    limit = int(biz.get("minutes_limit") or 1000)
     fin = {"paused": paused, "until": paused_until if paused else None, "forever": bool(paused and paused_until.startswith("9999")),
            "version": agent.get("version", 1), "live": r["live"],
            "line": s.app_calls_enabled or bool(s.voice_enabled and s.twilio_phone_number)}  # set up to take real calls
-    minutes = {"used": used_min, "limit": limit, "alert": int(biz.get("minutes_alert") or round(limit * 0.8)),
-               "renews": f"{nxt.day} {MONTHS[nxt.month - 1]}", "renews_long": f"{nxt.day} {nxt.strftime('%B')}", "pace": pace}
     reply = top["stats"][3][1]
     # shown on the sign-in screen of this browser next time (kept in the browser, never sent to anyone)
     pulse = [str(p["calls"]), str(p["phone"]), reply]
     return {"user": {"name": user["name"], "role": user["role"], "email": user["email"], "ini": initials(user["name"])},
             "counts": r, "top": top, "pulse": pulse, "fin": fin, "minutes": minutes, "clock": _clock(), "asking": app_live.waiting()}
+
+
+def _minutes(c) -> dict:
+    """The minutes Fin talked this month against the number the owner set (the meter in the sidebar)."""
+    t = today_local()
+    nxt = (t.replace(day=28) + timedelta(days=4)).replace(day=1)
+    month0 = local_midnight(t.replace(day=1))
+    used = round(c.execute("SELECT coalesce(sum(duration_sec), 0) AS s FROM calls WHERE started_at >= %s", (month0,)).fetchone()["s"] / 60)
+    limit = int(settings_store.get("business", c).get("minutes_limit") or 1000)
+    alert = round(limit * 0.8)
+    return {"used": used, "limit": limit, "alert": alert, "pace": round(used / t.day * (nxt - t.replace(day=1)).days),
+            "renews": f"{nxt.day} {MONTHS[nxt.month - 1]}", "renews_long": f"{nxt.day} {nxt.strftime('%B')}"}
 
 
 def _clock() -> dict:
@@ -101,7 +104,7 @@ def _reply_secs(a: dict) -> float | None:
     return sum(lat) / len(lat) if lat else None
 
 
-def top_data(c, user: dict, counts: dict) -> dict:
+def top_data(c, user: dict, counts: dict, minutes: dict) -> dict:
     """The top bar on every screen: today's numbers, the ticker, notifications, search and the urgent banner."""
     t0 = local_midnight(today_local())
     tz_day = "(x AT TIME ZONE '" + tz().key.replace("'", "") + "')::date"
@@ -129,12 +132,12 @@ def top_data(c, user: dict, counts: dict) -> dict:
         svc = next((f[1] for f in a.get("fields", []) if f and f[0] == "Service" and f[1]), "")
         tick.append(f"Line {i + 1} is " + (f"taking an order for a {svc}" if svc and a.get("stage", 0) >= 2 else
                                            f"talking about a {svc}" if svc else "talking to a caller"))
-    for r in c.execute("""SELECT outcome, topics, analysis, order_number FROM calls WHERE status = 'ended' AND started_at >= %s
+    for r in c.execute("""SELECT outcome, topics, analysis, order_number, user_id FROM calls WHERE status = 'ended' AND started_at >= %s
                           ORDER BY started_at DESC LIMIT 2""", (t0 - timedelta(days=1),)):
         rs = _reply_secs(r["analysis"] or {})
         topic = (r["topics"] or ["a"])[0].lower()
         if r["outcome"] == "Order taken" and r["order_number"]:
-            tick.append(f"Fin took order {r['order_number']} on the phone")
+            tick.append(f"Fin took order {r['order_number']} " + ("in the app" if r["user_id"] else "on the phone"))
         elif r["outcome"] == "Question answered":
             tick.append(f"Fin answered a {topic} question" + (f" in {rs:.1f} s" if rs else ""))
         else:
@@ -167,7 +170,7 @@ def top_data(c, user: dict, counts: dict) -> dict:
                           WHERE o.status = 'Needs review' AND o.created_at > %s ORDER BY o.created_at DESC LIMIT 4""", (week,)):
         why = (r["review_reason"] or "needs a look").rstrip(".")
         note("order", f"{r['customer_name']}'s order {r['number']} needs review: {why[0].lower() + why[1:]}", r["created_at"],
-             "DashOrders.dc.html", "Review", 1)
+             "DashOrders.dc.html?order=" + r["number"], "Review", 1)
     for r in c.execute("""SELECT id, name, data, created_at FROM inbox_messages WHERE kind = 'Call back' AND status = 'open' AND created_at > %s
                           ORDER BY created_at DESC LIMIT 3""", (week,)):
         note("book", f"{r['name']} asked for a call back", r["created_at"], f"DashInbox.dc.html?m=m{r['id']}", "Open", 1)
@@ -185,12 +188,19 @@ def top_data(c, user: dict, counts: dict) -> dict:
                                ORDER BY sent_at LIMIT 1 OFFSET %s""", (mail_account.WARN_AT - 1,)).fetchone()
             note("mail", f"{used} of about {mail_account.LIMIT} emails sent today. Customers' emails go first, emails to the team wait.",
                  nth["sent_at"], "DashEmailSetup.dc.html", "See sending", 1)
+    if minutes["used"] >= minutes["alert"]:
+        # from the call that crossed the mark in the sidebar's meter
+        at = c.execute("""SELECT started_at FROM (SELECT started_at, sum(duration_sec) OVER (ORDER BY started_at, ref) AS total FROM calls
+                                                  WHERE started_at >= %s) x WHERE round(total / 60.0) >= %s ORDER BY started_at LIMIT 1""",
+                       (local_midnight(today_local().replace(day=1)), minutes["alert"])).fetchone()
+        note("call", f"{minutes['used']:,} of {minutes['limit']:,} call minutes used. They start again on {minutes['renews']}.",
+             at["started_at"] if at else now(), "DashAnalytics.dc.html", "See calls", 2)
     for r in c.execute("""SELECT question, asked, created_at FROM knowledge_gaps WHERE status = 'open' AND asked >= 2
                           ORDER BY asked DESC LIMIT 2"""):
         note("book", f'Fin could not answer "{r["question"]}" {r["asked"]} times', r["created_at"], "DashKnowledge.dc.html", "Add an answer", 2)
     for r in c.execute("""SELECT number, customer_name, created_at FROM orders WHERE status = 'New' AND created_at > %s
                           ORDER BY created_at DESC LIMIT 3""", (week,)):
-        note("order", f"New order {r['number']} from {r['customer_name']}", r["created_at"], "DashOrders.dc.html", "View", 2)
+        note("order", f"New order {r['number']} from {r['customer_name']}", r["created_at"], "DashOrders.dc.html?order=" + r["number"], "View", 2)
     notes.sort(key=lambda n: n["at"], reverse=True)
     notes = notes[:12]
     for n in notes:
@@ -218,14 +228,14 @@ def top_data(c, user: dict, counts: dict) -> dict:
     for r in c.execute("SELECT id, number, customer_name, status FROM orders ORDER BY created_at DESC LIMIT 5"):
         tot = c.execute("SELECT sum(price_cents) AS t, bool_or(price_cents IS NULL) AS q FROM order_items WHERE order_id = %s", (r["id"],)).fetchone()
         pal.append(["Orders", "order", f"{r['number']} · {r['customer_name']}",
-                    ("Quote request" if tot["q"] else money(tot["t"] or 0)) + f" · {r['status']}", "DashOrders.dc.html"])
+                    ("Quote request" if tot["q"] else money(tot["t"] or 0)) + f" · {r['status']}", "DashOrders.dc.html?order=" + r["number"]])
     for r in c.execute("""SELECT ref, caller_name, caller_phone, duration_sec, outcome, status FROM calls
                           ORDER BY started_at DESC LIMIT 4"""):
         who = r["caller_name"] or r["caller_phone"]
         sub = "On a call now" if r["status"] == "live" else f"Call {r['ref']} · {mmss(r['duration_sec'])} · {r['outcome'].lower()}"
         pal.append(["Callers", "call", who, sub, "DashLive.dc.html" if r["status"] == "live" else f"DashCall.dc.html?ref={r['ref']}"])
-    for r in c.execute("SELECT customer_name, reason FROM escalations WHERE status IN ('open', 'taken') ORDER BY created_at LIMIT 2"):
-        pal.append(["Callers", "call", r["customer_name"], f"Escalated · {r['reason'].lower()}", "DashEscalations.dc.html"])
+    for r in c.execute("SELECT ref, customer_name, reason FROM escalations WHERE status IN ('open', 'taken') ORDER BY created_at LIMIT 2"):
+        pal.append(["Callers", "call", r["customer_name"], f"Escalated · {r['reason'].lower()}", "DashEscalations.dc.html?ref=" + r["ref"]])
     pal += [["Actions", "pause", "Pause Fin for 30 minutes", "New calls go to a person or voicemail", "pause"],
             ["Actions", "book", "Add a knowledge base answer", "Teach Fin something new", "DashKnowledge.dc.html"],
             ["Actions", "act", "Create an order by hand", "For walk-ins and email requests", "DashOrders.dc.html?new=1"]]
@@ -744,14 +754,16 @@ def esc_tuple(r: dict) -> list:
     return [r["ref"], r["rule"], r["reason"], r["customer_name"], r["phone"], when_label(r["created_at"]), wait,
             d.get("short", r["reason"]), d.get("summary", ""), r["answered"], r["callback_promised"], d.get("order_label", "No order"),
             d.get("quote", ""), st, d.get("sla_sec", 1800), d.get("timeline", []), d.get("suggestion", ""), r["resolution"] or "",
-            bool(d.get("app_user"))]    # can be called in the phone app
+            bool(d.get("app_user")),    # can be called in the phone app
+            r["call_ref"] or "", r["order_number"] or r["call_order"] or ""]
 
 
 @router.get("/escalations")
 def escalations_screen(user: dict = Depends(current_user)):
     with db.tx() as c:
-        rows = c.execute("""SELECT * FROM escalations WHERE status IN ('open', 'taken') OR resolved_at > now() - interval '14 days'
-                            ORDER BY (status = 'resolved'), created_at DESC LIMIT 100""").fetchall()
+        rows = c.execute("""SELECT e.*, c.order_number AS call_order FROM escalations e LEFT JOIN calls c ON c.ref = e.call_ref
+                            WHERE e.status IN ('open', 'taken') OR e.resolved_at > now() - interval '14 days'
+                            ORDER BY (e.status = 'resolved'), e.created_at DESC LIMIT 100""").fetchall()
         reasons = c.execute("""SELECT reason, count(*) AS n FROM escalations WHERE created_at > now() - interval '30 days'
                                GROUP BY reason ORDER BY n DESC LIMIT 5""").fetchall()
         resolved = c.execute("SELECT count(*) AS n FROM escalations WHERE resolved_at > now() - interval '14 days'").fetchone()["n"]
@@ -968,8 +980,8 @@ def website_screen(user: dict = Depends(current_user)):
         else:
             hist.append(list(h[:2]))
     host = urlsplit(get_settings().site_url).netloc or "deepwork.example.com"
-    return {"LIVE": {k: w.get(k) for k in ("hl", "sub", "tg", "bannerText")} | {"phone": settings_store.public_phone(w)},
-            "hist": hist[:4], "visitors": visits.stats(), "host": host, "nav": nav_data(user)}
+    return {"LIVE": {k: w.get(k) for k in ("hl", "sub", "tg", "bannerText")} | {"phone": settings_store.public_phone(w) or settings_store.DESIGN_PHONE},
+            "sample": settings_store.DESIGN_PHONE, "hist": hist[:4], "visitors": visits.stats(), "host": host, "nav": nav_data(user)}
 
 
 TEST_CALL_STALE = 150   # seconds: a test call still ringing after this long did not get through
@@ -1225,7 +1237,6 @@ def _overview_head(user: dict, n_calls: int, booked: int, waiting: int, review: 
     on, opens, closes = days[t.weekday()]
     hm = f"{t:%H:%M}"
     when = ("today" if on and opens <= hm < closes else "before work starts" if on and hm < opens else "before work starts tomorrow")
-    nxt_open = next(((days[(t.weekday() + k) % 7][1]) for k in range(1, 8) if days[(t.weekday() + k) % 7][0]), "09:00")
     busiest = max(range(24), key=lambda h: hourly[h]) if any(hourly) else None
     replies = [v for v in (_reply_secs(r["analysis"] or {}) for r in calls_today) if v]
     answered = [r for r in calls_today if r["outcome"] != "Hung up early"]
@@ -1264,11 +1275,12 @@ def _overview_head(user: dict, n_calls: int, booked: int, waiting: int, review: 
         "now": f"Now {hm}",
         "busiest": f"{busiest:02d}:00" if busiest is not None else "",
         "busiestN": f" with {hourly[busiest]} call{'s' if hourly[busiest] != 1 else ''}" if busiest is not None else "",
-        "quiet": f"Quiet hours shaded, {closes if on else '00:00'} to {nxt_open}",
+        "quiet": f"Quiet hours shaded, {closes} to {opens}" if on else "Closed today, so the whole day is shaded",
+        "open": [int(x[:2]) + int(x[3:]) / 60 for x in (opens, closes)] if on else None,
         "replyNote": reply_note,
         "finTitle": "Fin is paused" if paused else "Fin is answering",
         "finSub": f"{min(len(live), 5)} of 5 lines busy" + (f" · replies in {avg_reply:.1f} s" if avg_reply else ""),
-        "monthRange": f"1 to {t.day} {MONTHS[t.month - 1]}",
+        "monthRange": ("1 to " if t.day > 1 else "") + f"{t.day} {MONTHS[t.month - 1]}",
         "goalText": f"of ${goal / 1000:g}k goal" if goal >= 1000 else f"of ${goal} goal",
         "vs": vs, "vsTail": f" on {prev0:%B} at this point" if vs not in ("new", "steady") else f" compared with {prev0:%B} at this point",
         "pace": round(t.day / month_days * 100, 1),
@@ -1286,10 +1298,11 @@ def mobile_screen(user: dict = Depends(current_user)):
                               FROM orders o LEFT JOIN order_items i ON i.order_id = o.id WHERE o.status IN ('New', 'Needs review')
                               GROUP BY o.id ORDER BY o.created_at DESC LIMIT 4""").fetchall()
         live = c.execute("SELECT * FROM calls WHERE status = 'live' ORDER BY started_at LIMIT 1").fetchone()
-        phone = c.execute("SELECT count(*) FILTER (WHERE source = 'Phone') AS n FROM orders WHERE created_at >= %s", (today0,)).fetchone()["n"]
+        by = c.execute("""SELECT count(*) FILTER (WHERE source = 'Phone') AS phone, count(*) FILTER (WHERE source = 'App') AS app
+                          FROM orders WHERE created_at >= %s AND status <> 'Cancelled'""", (today0,)).fetchone()
     missed = d["missed"][-1]
     kpis = [
-        {"l": "Orders today", "v": str(d["orders"][-1]), "s": f"{phone} by phone", "href": "DashOrders.dc.html"},
+        {"l": "Orders today", "v": str(d["orders"][-1]), "s": f"{by['phone']} by phone" + (f", {by['app']} in the app" if by["app"] else ""), "href": "DashOrders.dc.html"},
         {"l": "Open orders", "v": str(open_orders["open"]), "s": f"{open_orders['review']} need review", "warn": open_orders["review"] > 0, "href": "DashOrders.dc.html"},
         {"l": "Calls today", "v": str(d["calls"][-1]), "s": f"{d['calls'][-1] - missed} answered", "good": True, "href": "DashCalls.dc.html"},
         {"l": "Waiting on you", "v": str(esc["n"]), "s": f"{esc['cb']} callback owed" if esc["cb"] else ("nobody waiting" if not esc["n"] else "needs a person"),

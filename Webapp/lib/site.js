@@ -29,6 +29,8 @@ export const DEFAULT_SITE = {
   owner: 'Amina',
   ownerName: 'Amina Khan',
   email: 'hello@deepwork.example.com',
+  // the studio's phone number, once it has one; calls happen in the app
+  phone: '',
   // the dashboard's catalogue (lib/prices.js); null keeps the design's prices
   services: null,
   // the DeepWork app: its store pages (empty until it is in that store) and the address that opens it
@@ -208,6 +210,7 @@ export function normalizeSite(data) {
     owner: str(d.owner, DEFAULT_SITE.owner),
     ownerName: str(d.ownerName, str(d.owner, DEFAULT_SITE.ownerName)),
     email: str(d.email, DEFAULT_SITE.email),
+    phone: /\d{6}/.test(String(d.phone || '').replace(/\D/g, '')) ? String(d.phone).trim() : '',
     services: cleanServices(d.services),
     app: cleanApp(d.app),
   };
@@ -251,6 +254,8 @@ export function siteVals(site) {
     siteOwnerName: s.ownerName || s.owner || 'Amina Khan',
     siteOwnerIni: initials(s.ownerName || s.owner || 'Amina Khan'),
     siteEmail: s.email || DEFAULT_SITE.email,
+    sitePhone: s.phone || '',
+    siteTel: 'tel:' + String(s.phone || '').replace(/[^\d+]/g, ''),
     siteMailto: 'mailto:' + (s.email || DEFAULT_SITE.email),
     // prices and days from the dashboard's Catalogue, written the way each page writes them (lib/prices.js)
     sitePx: pricer(s),

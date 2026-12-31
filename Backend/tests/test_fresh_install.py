@@ -129,7 +129,9 @@ def test_the_website_gives_the_studio_number_and_emails_the_app(client, auth, se
     saved = settings_store.get("website")
     try:
         assert saved["phone"] == settings_store.DESIGN_PHONE
-        assert client.get("/api/public/site").json()["phone"] == settings_store.DESIGN_PHONE   # no Twilio number yet
+        assert client.get("/api/public/site").json()["phone"] == ""   # no number of their own yet
+        screen = client.get("/api/screens/website", headers=auth).json()
+        assert screen["LIVE"]["phone"] == screen["sample"] == settings_store.DESIGN_PHONE   # the dashboard's field starts with the sample
         settings.twilio_phone_number = "+922134567890"
         assert client.get("/api/public/site").json()["phone"] == "+92 21 3456 7890"   # the number Fin answers
         assert client.get("/api/screens/website", headers=auth).json()["LIVE"]["phone"] == "+92 21 3456 7890"

@@ -75,14 +75,14 @@ def pretty_phone(n: str) -> str:
 
 
 def public_phone(website: dict | None = None, conn: Connection | None = None) -> str:
-    """The number the website and the emails give customers: the one set on the Website screen or, while that is
-    still the design's sample number, the Twilio number Fin answers."""
+    """The studio's phone number for customers: the one set on the Website screen or, while that is still the design's
+    sample number, the Twilio number Fin answers. Empty when there is neither: people then call in the app."""
     w = website if website is not None else get("website", conn)
     p = str(w.get("phone") or "").strip()
     twilio = get_settings().twilio_phone_number
     if (not p or p == DESIGN_PHONE) and twilio:
         return pretty_phone(twilio)
-    return p or DESIGN_PHONE
+    return "" if p == DESIGN_PHONE else p
 
 
 def order_limit_cents(conn: Connection | None = None) -> int:

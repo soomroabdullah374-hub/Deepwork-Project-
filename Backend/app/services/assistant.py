@@ -108,6 +108,9 @@ def hours_sentence() -> str:
     return text
 
 
+ASKS_NUMBER = re.compile(r"\b(phone|telephone|whats ?app|your|contact) number|\bnumber (to|can i) (call|dial|ring)|\blandline")
+
+
 def rules_answer(q: str) -> dict:
     """The design's own answers, in the design's order, with prices and delivery times from the catalogue."""
     t = q.lower()
@@ -152,6 +155,11 @@ def rules_answer(q: str) -> dict:
         return {"text": f"A website chatbot that answers from your own documents is {price('AI-001')} and takes about {span('AI-001')}." + paused("AI-001"), "card": card("AI-001"), "src": "Price list", "chips": ["What about a phone agent?", "Do I need to give you documents?", "Start this project"]}
     if has(r"phone agent"):
         return {"text": f"An AI phone agent like me is {price('AI-002')} and takes about {span('AI-002')}, including your phone number setup and a dashboard." + paused("AI-002"), "src": "Price list", "chips": ["Talk to a person", "How long does it take?"]}
+    if ASKS_NUMBER.search(t):
+        phone = settings_store.public_phone()
+        if phone:
+            return {"text": f"Our phone number is {phone}. You can also talk to me in our free app, at any hour.", "chips": ["Talk to a person", "How much is a website?"]}
+        return {"text": "We don't have a number to dial. Calls happen in our free app, at any hour. I've opened the download links for you.", "tab": 1}
     if has(r"podcast"):  # before videos, so "a podcast edit" is about podcasts
         return {"text": f"A podcast episode edit is {price('VID-004')} and usually takes {span('VID-004')}, including noise cleanup and an intro." + paused("VID-004"), "src": "Price list", "chips": ["Start this project", "Talk to a person"]}
     if has(r"\bvideos?\b|\bedit|\breels?\b"):
@@ -191,7 +199,7 @@ How you answer
 - Use only the price list and the knowledge base below. Quote prices exactly as listed, in US dollars. If something is not covered, say you are not sure and offer a person; never guess prices, dates, discounts or policies.
 - You are an automated assistant; say so if asked. Never ask for card details or passwords.
 - Hand over to a person (action "person") for refunds, discounts, complaints, legal questions, NDAs, rush dates and very large orders, or whenever the visitor asks for a person.
-- Calls happen in the free DeepWork app, over the internet: there is no phone number to give out. In the app people talk to Fin at any hour, ask for a person during a call, and book a call back.
+- Calls happen in the free DeepWork app, over the internet. In the app people talk to Fin at any hour, ask for a person during a call, and book a call back.
 - action "callback" opens the download links for the app, for someone who wants to call or be called back; "track" opens order tracking (use it when someone asks about an existing order or gives a number like DW-2026-0042); "start" means the visitor wants to begin a project and should use the project form.
 - service_code: when the answer is mainly about one service from the price list, give its code so the widget can show its card; otherwise "none".
 - source: the document the answer came from ("Price list" for prices and delivery times), or "none" for small talk.
@@ -220,6 +228,14 @@ How you answer
 """
 
 
+def phone_rule() -> str:
+    """What Fin is told about a number to dial."""
+    phone = settings_store.public_phone()
+    if phone:
+        return f"The studio's phone number is {phone}. Give it only when someone asks for a number to dial."
+    return "The studio has no phone number to give out. When someone asks for one, say so and that calls happen in the app."
+
+
 def _system(services: list[dict], docs: list[dict], instructions: str = INSTRUCTIONS) -> str:
     lines = []
     for s in services:
@@ -232,7 +248,7 @@ def _system(services: list[dict], docs: list[dict], instructions: str = INSTRUCT
         days = f", about {s['days']} working days" if s["days"] else ""
         lines.append(f"- {s['code']}: {s['name']} ({s['area']}), {s['price_label']}{days}{note}")
     kb = "\n\n".join(f'<document title="{d["title"]}" kind="{d["kind"]}">\n{d["body"].strip()}\n</document>' for d in docs)
-    return f"{instructions}\n<price_list>\n" + "\n".join(lines) + f"\n</price_list>\n\n<knowledge_base>\n{kb}\n</knowledge_base>"
+    return f"{instructions}- {phone_rule()}\n\n<price_list>\n" + "\n".join(lines) + f"\n</price_list>\n\n<knowledge_base>\n{kb}\n</knowledge_base>"
 
 
 def _schema(codes: list[str]) -> dict:

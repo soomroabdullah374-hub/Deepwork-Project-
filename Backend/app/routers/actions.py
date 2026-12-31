@@ -722,6 +722,22 @@ def save_settings(body: SettingsIn, tasks: BackgroundTasks, user: dict = Depends
     return {"ok": True, "invited": invited}
 
 
+class TargetsIn(BaseModel):
+    """The month's money goal in dollars (the ring on Overview) and the call minutes a month (the meter in the sidebar)."""
+    monthly_goal: int | None = Field(default=None, ge=100, le=10_000_000)
+    minutes_limit: int | None = Field(default=None, ge=10, le=1_000_000)
+
+
+@router.put("/settings/targets")
+def save_targets(body: TargetsIn, user: dict = Depends(owner_only)):
+    new = body.model_dump(exclude_none=True)
+    if not new:
+        raise HTTPException(422, "Enter a number first.")
+    with db.tx() as c:
+        settings_store.put("business", settings_store.get("business", c) | new, user["name"], c)
+    return {"ok": True} | new
+
+
 @router.delete("/team/{uid}")
 def remove_member(uid: int, user: dict = Depends(owner_only)):
     if uid == user["id"]:

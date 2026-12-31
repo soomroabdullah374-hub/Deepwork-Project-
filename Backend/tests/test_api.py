@@ -107,6 +107,59 @@ def test_escalation_reminder_comes_back_in_the_notifications(client, auth):
     assert any(n["text"].startswith("Reminder:") and n["href"].endswith(ref) for n in top["notes"])
 
 
+def test_links_open_the_order_or_hand_over_they_name(client, auth):
+    from app import db
+    calls = {r["ref"]: (r["call_ref"] or "", r["n"] or "") for r in db.all_rows(
+        "SELECT e.ref, e.call_ref, coalesce(e.order_number, c.order_number) AS n FROM escalations e LEFT JOIN calls c ON c.ref = e.call_ref")}
+    rows = client.get("/api/screens/escalations", headers=auth).json()["E"]
+    assert rows and all(tuple(e[19:21]) == calls[e[0]] for e in rows)
+    assert any(e[19] and e[20] for e in rows)      # at least one came from a call about an order
+    top = client.get("/api/screens/nav", headers=auth).json()["top"]
+    orders = [n for n in top["notes"] if n["href"].startswith("DashOrders")]
+    assert orders and all(n["href"].split("?order=")[1] in n["text"] for n in orders)
+    found = [p for p in top["palette"] if p[0] == "Orders"]
+    assert found and all(p[2].startswith(p[4].split("?order=")[1] + " ") for p in found)
+    waiting = [p for p in top["palette"] if p[3].startswith("Escalated")]
+    assert waiting and all(p[4].split("?ref=")[1] in calls for p in waiting)
+
+
+def test_owner_sets_the_goal_and_the_call_minutes(client, auth):
+    from app import db
+    from app.services import settings_store
+    tok = client.post("/api/auth/login", json={"email": "staff@test.example", "password": "staff-pass-123"}).json()["token"]
+    assert client.put("/api/settings/targets", json={"monthly_goal": 40000}, headers={"Authorization": f"Bearer {tok}"}).status_code == 403
+
+    def put(body, code=200):
+        r = client.put("/api/settings/targets", json=body, headers=auth)
+        assert r.status_code == code, r.text
+        return r.json()
+
+    before = settings_store.get("business")
+    try:
+        put({}, 422), put({"monthly_goal": 5}, 422), put({"minutes_limit": 0}, 422)
+        assert put({"monthly_goal": 40000})["monthly_goal"] == 40000
+        over = client.get("/api/screens/overview", headers=auth).json()
+        assert over["goal"] == 40000 and over["head"]["goalText"] == "of $40k goal"
+        # an hour and forty minutes of talking is over 80% of two hours
+        db.run("INSERT INTO calls (ref, caller_phone, started_at, ended_at, duration_sec, status, outcome) "
+               "VALUES ('c_8100', '+923000000000', now(), now(), 6000, 'ended', 'Question answered')")
+        used = client.get("/api/screens/nav", headers=auth).json()["minutes"]["used"]
+        put({"minutes_limit": used + 1})
+        nav = client.get("/api/screens/nav", headers=auth).json()
+        assert nav["minutes"]["limit"] == used + 1 and nav["minutes"]["alert"] <= used
+        assert any(n["text"].startswith(f"{used:,} of {used + 1:,} call minutes used") for n in nav["top"]["notes"])
+        put({"minutes_limit": used * 10})
+        assert not any("call minutes used" in n["text"] for n in client.get("/api/screens/nav", headers=auth).json()["top"]["notes"])
+        # the Settings screen saves the hours and alerts, and leaves both numbers alone
+        base = client.get("/api/screens/settings", headers=auth).json()["BASE"]
+        assert client.put("/api/settings", json={"days": base["days"], "alerts": base["alerts"], "roles": {}, "invites": []}, headers=auth).status_code == 200
+        b = settings_store.get("business")
+        assert (b["monthly_goal"], b["minutes_limit"]) == (40000, used * 10)
+    finally:
+        db.run("DELETE FROM calls WHERE ref = 'c_8100'")
+        settings_store.put("business", before, "test")
+
+
 def test_fin_knows_how_an_earlier_escalation_was_settled():
     from app import db
     from app.services import fin_voice
@@ -604,3 +657,37 @@ def test_owner_manages_the_team_from_settings(client, auth):
     finally:
         db.run("DELETE FROM users WHERE email IN ('member1@test.example', 'member2@test.example', 'new.person@test.example')")
         put()
+
+
+def test_fin_says_whether_there_is_a_number_to_dial(client, auth):
+    from app import db
+    from app.services import app_chat, app_prompt, assistant, settings_store
+    with db.tx() as c:
+        c.execute("INSERT INTO app_users (email, name) VALUES ('dial@bloom.example', 'Dina Ali') ON CONFLICT DO NOTHING")
+    dina = db.one_row("SELECT * FROM app_users WHERE email = 'dial@bloom.example'")
+
+    def told():
+        """What the models are told: the chat, and a call in the app."""
+        return assistant._system(assistant.catalogue(), []), app_prompt.instructions(settings_store.get("agent"), dina)
+
+    def ask(q):
+        return client.post("/api/public/assistant", json={"message": q}).json()
+    site = settings_store.get("website")
+    try:
+        # the design's sample number is not a number to give out: calls happen in the app
+        a = ask("What is your phone number?")
+        assert a["text"].startswith("We don't have a number to dial.") and a["tab"] == 1
+        assert app_chat._rules(dina, "Do you have a WhatsApp number?")["text"].startswith("We don't have a number to dial. Tap Call")
+        assert all("no phone number to give out" in x for x in told())
+        with db.tx() as c:
+            settings_store.put("website", dict(site, phone="+92 300 123 4567"), "Amina", c)
+        a = ask("What's your phone number?")
+        assert "+92 300 123 4567" in a["text"] and "tab" not in a
+        assert "+92 300 123 4567" in app_chat._rules(dina, "Is there a number to call?")["text"]
+        assert all("The studio's phone number is +92 300 123 4567." in x for x in told())
+        assert ask("I lost my order number")["tab"] == 2     # an order number is still about an order
+    finally:
+        with db.tx() as c:
+            settings_store.put("website", site, "Amina", c)
+    docs = " ".join(d["body"] for d in db.all_rows("SELECT body FROM knowledge_docs"))
+    assert "0000 0000" not in docs and "Fin takes calls in the free DeepWork app" in docs
