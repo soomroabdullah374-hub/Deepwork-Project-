@@ -16,7 +16,7 @@ export const AREAS: Record<Area, { name: string; long: string; tint: string; ink
 };
 export const AREA_LIST = Object.keys(AREAS) as Area[];
 
-const SERVICES: Service[] = [
+export const SERVICES: Service[] = [
   { code: 'WEB-001', name: 'Landing Page', area: 'Development', cents: 45000, per: '', days: 5, av: 'available', short: 'One page that collects enquiries', about: 'One page that explains your offer and collects enquiries.' },
   { code: 'WEB-002', name: 'Business Website', area: 'Development', cents: 90000, per: '', days: 10, av: 'available', short: 'Up to eight pages you can edit', about: 'Up to eight pages with a content editor you can use yourself.' },
   { code: 'WEB-003', name: 'E-commerce Store', area: 'Development', cents: 240000, per: '', days: 21, av: 'limited', short: 'Products, cart and payments', about: 'Products, cart, payments and order emails, ready to sell.' },
