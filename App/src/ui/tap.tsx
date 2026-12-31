@@ -15,12 +15,12 @@ type Props = Omit<PressableProps, 'style' | 'children'> & {
 };
 
 /** Anything that can be tapped. */
-export function Tap({ to, label, press = 0.97, style, onPress, role, ...rest }: Props) {
+export function Tap({ to, label, press = 0.97, style, onPress, onPressOut, role, ...rest }: Props) {
   const [down, setDown] = useState(false);
   const router = useRouter();
   return (
     <Pressed role={role ?? (to ? 'link' : 'button')} aria-label={label} hitSlop={2} {...rest}
-      onPressIn={() => setDown(true)} onPressOut={() => setDown(false)}
+      onPressIn={() => setDown(true)} onPressOut={(e) => { setDown(false); onPressOut?.(e); }}
       onPress={(e) => { onPress?.(e); if (to) router.push(to); }}
       style={[style, press < 1 && [glide('transform', 200, EASE), { transform: [{ scale: down ? press : 1 }] }]]} />
   );

@@ -6,7 +6,7 @@ import { AccessibilityInfo, type ViewStyle } from 'react-native';
 import { cubicBezier } from 'react-native-reanimated';
 
 export const EASE = cubicBezier(0.2, 0.8, 0.2, 1);
-type Curve = typeof EASE | 'linear' | 'ease' | 'ease-in-out' | 'ease-out' | 'ease-in';
+export type Curve = typeof EASE | 'linear' | 'ease' | 'ease-in-out' | 'ease-out' | 'ease-in' | 'step-end';
 
 let still = false;
 export const isStill = () => still;
