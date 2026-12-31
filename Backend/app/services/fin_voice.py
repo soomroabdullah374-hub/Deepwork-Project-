@@ -638,6 +638,10 @@ def outcome_for(user_turns: int, duration: int, order: str | None, esc: str | No
     return "Question answered"
 
 
+# A call in the app without an account: the caller deleted it, so nothing of the call is written down any more
+KNOWN = "(channel <> 'app' OR user_id IS NOT NULL)"
+
+
 def close_call(ref: str, transcript: list | None = None, order: str | None = None, esc: str | None = None, callback: str | None = None,
                caller_name: str | None = None) -> tuple[list, int] | None:
     """The call is over: close its record. Returns the transcript and the length in seconds; None when it was closed already."""
@@ -646,6 +650,8 @@ def close_call(ref: str, transcript: list | None = None, order: str | None = Non
         if not call or call["status"] != "live":
             return None
         transcript = transcript if transcript is not None else (call["transcript"] or [])
+        if call["channel"] == "app" and not call["user_id"]:     # they deleted their account during the call
+            transcript, caller_name = [], None
         order = order or call["order_number"]
         esc = esc or call["escalation_ref"]
         dur = max(1, int((now() - call["started_at"]).total_seconds()))
@@ -666,6 +672,8 @@ def finalize(ref: str, transcript: list | None = None, lat: list | None = None, 
 
 def write_up(ref: str, transcript: list, dur: int, lat: list) -> None:
     """The title, the summary and the review notes of a finished call, and the email about it. Takes some seconds."""
+    if not db.one_row(f"SELECT 1 AS x FROM calls WHERE ref = %s AND {KNOWN}", (ref,)):
+        return
     if not any(t[1] in ("u", "p") for t in transcript):
         r = db.one_row("SELECT analysis->>'team_call' AS rang, analysis->>'joined_by' AS joined FROM calls WHERE ref = %s", (ref,))
         if r["rang"] or r["joined"]:        # a person from the team was there; their words were not written down
@@ -709,7 +717,7 @@ def email_summary(ref: str) -> None:
         r = c.execute("""SELECT c.*, coalesce(u.email, o.email) AS email
                          FROM calls c LEFT JOIN app_users u ON u.id = c.user_id LEFT JOIN orders o ON o.number = c.order_number
                          WHERE c.ref = %s""", (ref,)).fetchone()
-        if not (r and r["email"]) or r["duration_sec"] < 15:
+        if not (r and r["email"]) or r["duration_sec"] < 15 or (r["channel"] == "app" and not r["user_id"]):
             return
         mail.summary_email(c, r["email"], r, what_was_agreed(c, r))
     mail.send_soon()
@@ -720,7 +728,7 @@ def _summarize(ref: str, transcript: list, lat: list, dur: int) -> None:
     if not get_settings().ai_enabled:
         first = next((t[2] for t in transcript if t[1] == "u"), "")
         title = "" if r["app"] else first[:40] or "Phone call"      # the app shows a title of its own for such a call
-        db.run("UPDATE calls SET title = coalesce(nullif(%s, ''), title), summary = %s WHERE ref = %s", (title, first[:300], ref))
+        db.run(f"UPDATE calls SET title = coalesce(nullif(%s, ''), title), summary = %s WHERE ref = %s AND {KNOWN}", (title, first[:300], ref))
         return
     who = {"a": "Fin", "u": "Caller", "p": "Team", "t": "Tool"}
     text = "\n".join(f"[{t[0]}] {who[t[1]]}: {t[2]}" + (f" -> {t[3]}" if len(t) > 3 else "") for t in transcript if t[1] in who)
@@ -747,8 +755,8 @@ def _summarize(ref: str, transcript: list, lat: list, dur: int) -> None:
         "ribbon": ribbon, "lat": lat[:24], "agreed": " ".join(d.get("agreed", "").split())[:600],
     }
     facts = [[f["label"], f["value"], f["at"]] for f in d.get("facts", [])[:12]]
-    db.run("""UPDATE calls SET title = %s, summary = %s, topics = %s, sentiment = %s, facts = %s,
-                     caller_name = coalesce(caller_name, nullif(%s, '')), analysis = analysis || %s WHERE ref = %s""",
+    db.run(f"""UPDATE calls SET title = %s, summary = %s, topics = %s, sentiment = %s, facts = %s,
+                      caller_name = coalesce(caller_name, nullif(%s, '')), analysis = analysis || %s WHERE ref = %s AND {KNOWN}""",
            (d.get("title", "")[:80], d.get("summary", "")[:600], [t[:30] for t in d.get("topics", [])[:3]], mood, db.jsonb(facts),
             d.get("caller_name", "")[:80], db.jsonb(analysis), ref))
 

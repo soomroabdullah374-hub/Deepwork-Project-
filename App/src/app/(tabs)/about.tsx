@@ -112,7 +112,18 @@ export default function About() {
           </View>
         </Part>
 
-        <T s={12} l={18} c={GREY} style={{ paddingHorizontal: 18 }}>Calls with Fin are answered by an automated assistant. Recordings are kept only if you allow it in Account.</T>
+        <Col>
+          <T s={12} l={18} c={GREY} style={{ paddingHorizontal: 18 }}>Calls with Fin are answered by an automated assistant. Recordings are kept only if you allow it in Account.</T>
+          {!!site.web && (
+            <Row style={{ paddingHorizontal: 8 }}>
+              {(['Privacy', 'Terms'] as const).map((page) => (
+                <Tap key={page} role="link" label={`${page}, on our website`} onPress={() => void Linking.openURL(`${site.web}/${page.toLowerCase()}`).catch(() => {})} style={{ minHeight: 44, justifyContent: 'center', paddingHorizontal: 10 }}>
+                  <T s={12} l={18} w={600} c={BRICK} style={{ textDecorationLine: 'underline' }}>{page}</T>
+                </Tap>
+              ))}
+            </Row>
+          )}
+        </Col>
       </Scroll>
       {inset > 0 && past && <View style={{ position: 'absolute', left: 0, right: 0, top: 0, height: inset, backgroundColor: CREAM }} />}
     </Screen>

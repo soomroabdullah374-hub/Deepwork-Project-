@@ -179,7 +179,7 @@ def book(*, name: str, phone: str, day: date, hhmm: str, topic: str = "", source
                  db.jsonb({"ini": ini, "call": True, "slot": slot.isoformat(), "way": way, "callback_id": row["id"]}
                           | ({"app_user": user_id} if user_id else {})))).fetchone()
             c.execute("UPDATE callbacks SET inbox_id = %s WHERE id = %s", (inbox["id"], row["id"]))
-            mail.callback_email(c, name, contact, when, topic)
+            mail.callback_email(c, name, contact, when, topic, user_id=user_id)
             if email:
                 mail.callback_booked_email(c, email, "" if name == ANON else name, when, settings_store.owner_name(c))
     except errors.UniqueViolation:
@@ -212,7 +212,7 @@ def _move(cid: int, *, name: str, number: str, slot: datetime, when: str, topic:
                        WHERE id = %s""",
                     (name, number or None, contact, _body(when, topic, note, was), db.jsonb(facts), db.jsonb(replies),
                      db.jsonb({"ini": ini, "slot": slot.isoformat(), "way": way, "callback_id": cid}), old["inbox_id"]))
-            mail.callback_email(c, name, contact, when, topic, was=was)
+            mail.callback_email(c, name, contact, when, topic, was=was, user_id=old["user_id"])
             if old["email"]:
                 mail.callback_booked_email(c, old["email"], "" if name == ANON else name, when, settings_store.owner_name(c))
     except errors.UniqueViolation:

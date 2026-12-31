@@ -763,3 +763,78 @@ def test_documents_in_urdu_are_searched_too(client, auth):
         assert not knowledge.words("کیا آپ یہ کرتے ہیں؟") and knowledge.words("۵۰ فیصد") == ["50", "فیصد"]
     finally:
         db.run("DELETE FROM knowledge_docs WHERE title = 'Urdu FAQ'")
+
+
+def test_the_privacy_page_names_what_is_in_use(client, settings, monkeypatch):
+    """Only the companies this studio has set up, and the days after which the server really deletes things."""
+    from app.services import privacy
+    out = client.get("/api/public/privacy").json()
+    assert out["days"] == {"app": 30, "phone": 90, "visits": 400}
+    assert [out[k] for k in ("hears", "speaks", "calls", "chat", "line", "mail")] == [""] * 6 and not (out["phone"] or out["google"] or out["neon"])
+    settings.assemblyai_api_key, settings.elevenlabs_api_key, settings.xai_api_key = "a", "e", "x"
+    out = client.get("/api/public/privacy").json()
+    assert [out[k] for k in ("hears", "speaks", "calls", "chat", "line")] == ["assemblyai", "elevenlabs", "grok", "grok", ""]
+    settings.anthropic_api_key, settings.twilio_account_sid, settings.twilio_auth_token, settings.resend_api_key = "c", "AC", "t", "re"
+    settings.google_client_id, settings.google_client_secret = "id", "secret"
+    settings.database_url = "postgresql://u:p@ep-cool-name-123456-pooler.ap-southeast-1.aws.neon.tech/neondb"
+    out = privacy.facts()
+    assert [out[k] for k in ("calls", "chat", "line", "mail")] == ["grok", "claude", "claude", "resend"] and out["phone"] and out["google"] and out["neon"]
+    assert not any(k in str(out) for k in ("secret", "neondb", "re_"))
+
+
+def test_someone_asks_to_be_deleted(client, settings, monkeypatch, capsys):
+    """scripts.forget finds what is kept under an email address or a phone number, and deletes it. Orders stay."""
+    from app import db
+    from app.services import email, phone
+    from scripts import forget
+    mail, number = "tahira@garden.example", "0300 5550199"
+    assert client.post("/api/public/contact", json={"name": "Tahira Aziz", "email": mail, "topic": "Something else", "body": "Tahira here, please write back"}).status_code == 200
+    assert client.post("/api/public/requests", json={"name": "Tahira Aziz", "picks": [0], "goal": 0, "vibe": [], "budget": 1, "when": 1,
+                                                     "desc": "A website for a garden shop in Lahore.", "email": mail, "phone": number, "agree": True}).status_code == 200
+    order = db.one_row("SELECT * FROM orders WHERE email = %s", (mail,))
+    assert client.post("/api/public/assistant", json={"message": f"I am Tahira, write to {mail} or call {number}"}).status_code == 200
+    assert db.one_row("SELECT question FROM knowledge_gaps WHERE question LIKE 'I am Tahira%%'")["question"] == "I am Tahira, write to … or call …"
+    base = "https://api.twilio.com/2010-04-01/Accounts/ACtest/Recordings/"
+    with db.tx() as c:
+        c.execute("""INSERT INTO calls (ref, caller_phone, caller_name, title, summary, transcript, analysis) VALUES
+                     ('c_ask1', '+923005550199', 'Tahira Aziz', 'Garden website', 'Tahira wants a website', '[["00:01", "u", "Tahira speaking"]]', %s),
+                     ('c_ask2', '+443005550198', 'Someone Else', 'A logo', 'Wants a logo', '[["00:01", "u", "write to not.tahira@garden.example"]]', '{}')""",
+                  (db.jsonb({"recording": {"url": base + "RE1", "secs": 9}, "mood": 0.4}),))
+        email.escalation_email(c, c.execute("""INSERT INTO escalations (ref, rule, reason, customer_name, phone, call_ref, data)
+                     VALUES ('e_ask1', 'E3', 'Asked for a person', 'Tahira Aziz', '+92 300 5550199', 'c_ask1', '{"quote": "Tahira", "sla_sec": 1800}') RETURNING *""").fetchone())
+        c.execute("INSERT INTO callbacks (name, phone, topic, slot_at) VALUES ('Tahira Aziz', '0300-5550199', 'A price for Tahira', now() + interval '3 days')")
+        c.execute("INSERT INTO busy_callbacks (phone, name) VALUES ('+923005550199', 'Tahira Aziz')")
+        c.execute("INSERT INTO app_links (sent_to, way) VALUES (%s, 'email'), ('+923005550199', 'text')", (mail,))
+
+    assert forget.main([mail]) == 0 and "Run it again with --delete" in capsys.readouterr().out      # only looking changes nothing
+    assert db.one_row("SELECT count(*) AS n FROM inbox_messages WHERE email = %s", (mail,))["n"] >= 1
+    settings.twilio_account_sid, settings.twilio_auth_token = "ACtest", "token123"
+    answers = [phone.httpx.ConnectError("no route"), phone.httpx.Response(500), phone.httpx.Response(204)]
+
+    def delete(url, **kw):
+        assert url == base + "RE1.json"
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+    monkeypatch.setattr(phone.httpx, "delete", delete)
+    for _ in range(2):      # Twilio can't be reached, then refuses: everything is still there
+        assert forget.main([number, "--delete"]) == 1 and "try again later" in capsys.readouterr().out
+        assert db.one_row("SELECT 1 AS x FROM calls WHERE ref = 'c_ask1' AND caller_name = 'Tahira Aziz'")
+    assert forget.main([number, "--delete"]) == 0 and "Phone call: Tahira Aziz" in capsys.readouterr().out
+    assert forget.main([mail, "--delete"]) == 0 and f"Orders that stay with the studio: {order['number']}" in capsys.readouterr().out
+    with db.tx() as c:
+        for (table,) in [tuple(r.values()) for r in c.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'").fetchall()]:
+            for word in ("Tahira", "5550199"):
+                rows = c.execute(f"SELECT * FROM {table} t WHERE t::text ILIKE %s AND t::text NOT ILIKE '%%not.tahira%%'", (f"%{word}%",)).fetchall()
+                left = [r for r in rows if order["number"] not in str(r) and order["id"] not in (r.get("id"), r.get("order_id"))]
+                assert not left, (table, word, left)
+    c = db.one_row("SELECT * FROM calls WHERE ref = 'c_ask1'")
+    assert c["title"] == "A phone call" and c["analysis"] == {"mood": 0.4} and c["summary"] == "They asked us to delete it, so what was said is gone."
+    assert db.one_row("SELECT status FROM escalations WHERE ref = 'e_ask1'")["status"] == "resolved"
+    assert db.one_row("SELECT caller_name FROM calls WHERE ref = 'c_ask2'")["caller_name"] == "Someone Else"      # an address that only ends the same
+    assert forget.main([mail]) == 0 and f"Nothing is kept about {mail}." in capsys.readouterr().out
+    assert forget.main(["12345"]) == 1 and "whole phone number" in capsys.readouterr().out
+    db.run("DELETE FROM calls WHERE ref IN ('c_ask1', 'c_ask2')")
+    db.run("DELETE FROM escalations WHERE ref = 'e_ask1'")
+    db.run("DELETE FROM orders WHERE id = %s", (order["id"],))

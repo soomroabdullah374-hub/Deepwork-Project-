@@ -645,3 +645,31 @@ def test_no_summary_without_an_address_a_talk_or_anything_agreed(client):
     fin_voice.email_summary(empty["ref"])
     assert summary_for(short["ref"]) is None and summary_for(empty["ref"]) is None
     db.run("DELETE FROM app_users WHERE id = %s", (uid,))
+
+
+def test_old_recordings_are_deleted_where_they_are_kept(client, settings, monkeypatch):
+    """"Keeps recordings for 90 days, then deletes them": Twilio has them, so they are deleted there."""
+    from app.services import phone
+    base = "https://api.twilio.com/2010-04-01/Accounts/ACtest/Recordings/"
+    refs = {}
+    for sid, days in (("REnew", 89), ("REold", 91), ("REgone", 120), ("REstuck", 100)):
+        refs[sid] = new_call("CA_" + sid)["ref"]
+        db.run("UPDATE calls SET status = 'ended', started_at = now() - make_interval(days => %s), analysis = analysis || %s WHERE ref = %s",
+               (days, db.jsonb({"recording": {"sid": sid, "url": base + sid, "secs": 42}}), refs[sid]))
+    kept = lambda: {sid for sid, ref in refs.items() if db.one_row("SELECT analysis ? 'recording' AS has FROM calls WHERE ref = %s", (ref,))["has"]}
+    asked, down = [], []
+
+    def delete(url, **kw):
+        asked.append((url, kw["auth"]))
+        if down:
+            raise phone.httpx.ConnectError("no route")
+        return phone.httpx.Response({"REgone": 404, "REstuck": 500}.get(url.removeprefix(base).removesuffix(".json"), 204))
+    monkeypatch.setattr(phone.httpx, "delete", delete)
+    assert phone.prune_recordings() == 0 and asked == []            # no Twilio account here
+    settings.twilio_account_sid, settings.twilio_auth_token = "ACtest", "token123"
+    down.append(1)
+    assert phone.prune_recordings() == 0 and len(asked) == 1 and len(kept()) == 4       # it cannot be reached: tomorrow again
+    down.clear(), asked.clear()
+    assert phone.prune_recordings() == 2 and kept() == {"REnew", "REstuck"}
+    assert asked == [(base + sid + ".json", ("ACtest", "token123")) for sid in ("REgone", "REstuck", "REold")]
+    db.run("DELETE FROM calls WHERE ref = ANY(%s)", (list(refs.values()),))

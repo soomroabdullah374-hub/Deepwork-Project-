@@ -1,5 +1,6 @@
 """Endpoints for the phone app (App/): signing in, home, orders, requests, call backs, the chat, calls and the account.
 Every endpoint outside /auth needs a signed-in phone: Authorization: Bearer <the token from signing in>."""
+import asyncio
 from datetime import date
 from html import escape
 from typing import Literal
@@ -11,7 +12,7 @@ from pydantic import BaseModel, EmailStr, Field
 from .. import db
 from ..config import get_settings
 from ..deps import app_chat_limit, app_forms_limit, app_limit, app_user, login_limit
-from ..services import app_auth, app_calls, app_chat, app_orders, app_users, callbacks, push, settings_store
+from ..services import app_auth, app_calls, app_chat, app_live, app_orders, app_users, callbacks, push, settings_store
 from ..services import email as mail
 
 router = APIRouter(prefix="/api/app", tags=["phone app"])
@@ -149,8 +150,10 @@ def me_recordings(user: dict = Depends(app_user)):
 
 
 @signed_in.delete("/me")
-def me_delete(user: dict = Depends(app_user)):
-    app_users.delete_account(user)
+async def me_delete(user: dict = Depends(app_user)):
+    await app_live.hang_up(user["id"])
+    await asyncio.to_thread(app_users.delete_account, user)
+    await app_live.hang_up(user["id"])      # one that began on another phone in the meantime
     return {"ok": True}
 
 

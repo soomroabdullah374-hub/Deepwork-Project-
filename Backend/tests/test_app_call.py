@@ -988,6 +988,28 @@ def test_no_recording_when_they_do_not_want_one(studio):
     studio.http("GET", f"/api/calls/{ref}/recording", ok=404)
 
 
+def test_deleting_the_account_during_a_call(studio):
+    """The call ends, and nothing of it is written down afterwards."""
+    from app import db
+    sara = studio.customer(name="Zubeida Quraishi", email="zubeida@bloom.example")
+    line, ref = sara.talk()
+    line.ws.send(SOUND)
+    studio.voices.replies = ["Three hundred dollars."]
+    studio.say("How much is a logo?")
+    line.heard("Three hundred dollars.")
+    sara("DELETE", "/me")
+    assert line.wait("end")["reason"] == "you"
+    time.sleep(0.6)                                     # the summary and the recording would come now
+    r = row(ref)
+    assert r["status"] == "ended" and r["user_id"] is None and r["transcript"] == [] and r["title"] == "A call in the app"
+    assert not any(w in str(r).lower() for w in ("zubeida", "logo", "hundred"))
+    assert not db.one_row("SELECT 1 AS x FROM call_audio WHERE call_ref = %s", (ref,))
+    assert not db.one_row("SELECT 1 AS x FROM email_log WHERE to_email = 'zubeida@bloom.example'")
+    sara("GET", "/me", ok=401)
+    studio.users.discard(sara.id)
+    db.run("DELETE FROM calls WHERE ref = %s", (ref,))
+
+
 def test_calls_a_stopped_server_left_behind(studio, server):
     from app import db
     from app.services import app_live

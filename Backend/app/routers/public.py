@@ -10,7 +10,7 @@ from pydantic import BaseModel, EmailStr, Field, ValidationError
 from .. import db
 from ..config import get_settings
 from ..deps import chat_limit, forms_limit, lookup_limit, visit_limit
-from ..services import activity, app_link, assistant, callbacks, fin_voice, orders, settings_store, visits
+from ..services import activity, app_link, assistant, callbacks, fin_voice, orders, privacy, settings_store, visits
 from ..services import email as mail
 from ..timefmt import local, mmss, now, tz, WEEKDAYS, MONTHS
 
@@ -228,7 +228,14 @@ def site_settings(response: Response):
         "phone": settings_store.public_phone(w), "live_calls": live, "answering": fin_voice.answering(), "owner": settings_store.owner_first_name(),
         "ownerName": settings_store.owner_name(), "email": get_settings().contact_email,
         "hours": settings_store.business_days(), "tz": zone, "tzLabel": now().astimezone(tz()).tzname() or zone,
-        "services": site_services(), "app": app_link.stores()}
+        "services": site_services(), "app": app_link.stores(), "web": get_settings().site_url.rstrip("/")}      # web: for the app's links
+
+
+@router.get("/privacy")
+def privacy_facts(response: Response):
+    """For the Privacy page: which companies this studio uses right now, and how long things are kept."""
+    response.headers["Cache-Control"] = "public, max-age=300"
+    return privacy.facts()
 
 
 def site_services() -> list[dict]:

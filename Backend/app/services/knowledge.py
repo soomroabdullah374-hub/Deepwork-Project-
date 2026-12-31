@@ -180,9 +180,23 @@ def best_match(*questions: str) -> float:
     return best
 
 
+PHONE = re.compile(r"\+?\d(?:[ ()./-]{0,3}\d){9,}")        # ten digits or more, so no dates and prices
+CONTACT = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+|" + PHONE.pattern)
+
+
+def _as_listed(question: str) -> str:
+    """The team's list says what was asked, not who asked: an address or a number in the question is left out."""
+    return CONTACT.sub("…", question).strip()[:300]
+
+
+def forget_questions(c, asked: list[str]) -> None:
+    """Take questions off the list that nobody else has asked, in the words of someone who wants to be deleted."""
+    c.execute("DELETE FROM knowledge_gaps WHERE status = 'open' AND asked = 1 AND lower(question) = ANY(%s)", ([_as_listed(q).lower() for q in asked],))
+
+
 def record_gap(question: str, note: str = "Asked on the website chat") -> None:
     """Count a question Fin could not answer, so the team can add the answer."""
-    question = question.strip()[:300]
+    question = _as_listed(question)
     if not question:
         return
     with db.tx() as c:

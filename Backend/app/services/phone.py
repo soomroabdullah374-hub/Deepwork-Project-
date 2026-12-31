@@ -13,10 +13,12 @@ from urllib.parse import urlencode
 
 import httpx
 
+from .. import db
 from ..config import get_settings
 from . import settings_store
 
 log = logging.getLogger("deepwork.phone")
+RECORDING_DAYS = 90     # "Keeps recordings for 90 days, then deletes them."
 API = "https://api.twilio.com/2010-04-01/Accounts/{sid}/{path}.json"
 
 
@@ -55,6 +57,33 @@ def fetch_recording(url: str) -> bytes | None:
         log.warning("twilio recording fetch: HTTP %s", r.status_code)
         return None
     return r.content
+
+
+def delete_recording(url: str) -> bool:
+    s = get_settings()
+    r = httpx.delete(url.removesuffix(".json") + ".json", timeout=15, auth=(s.twilio_account_sid, s.twilio_auth_token))
+    if r.status_code in (204, 404):     # 404: somebody deleted it at Twilio already
+        return True
+    log.warning("twilio recording delete: HTTP %s", r.status_code)
+    return False
+
+
+def prune_recordings() -> int:
+    """Delete the recordings of phone calls after 90 days: first at Twilio, which keeps them, then the note of where they
+    were. What can't be deleted today is tried again tomorrow."""
+    if not get_settings().voice_enabled:
+        return 0
+    n = 0
+    for r in db.all_rows("""SELECT ref, analysis->'recording'->>'url' AS url FROM calls
+                            WHERE analysis->'recording'->>'url' LIKE 'https://api.twilio.com/%%' AND started_at < now() - make_interval(days => %s)
+                            ORDER BY started_at LIMIT 500""", (RECORDING_DAYS,)):
+        try:
+            if delete_recording(r["url"]):
+                n += db.run("UPDATE calls SET analysis = analysis - 'recording' WHERE ref = %s", (r["ref"],))
+        except httpx.HTTPError as e:
+            log.warning("twilio recording delete failed: %s", type(e).__name__)
+            break
+    return n
 
 
 def say_twiml(text: str) -> str:

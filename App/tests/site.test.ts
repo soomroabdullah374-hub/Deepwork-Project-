@@ -32,6 +32,8 @@ test('a time at the studio is the same moment everywhere', () => {
 
 test('strange answers do not break a screen', () => {
   expect(cleanSite(null).hours).toHaveLength(7);
+  expect(cleanSite({ web: 'https://deepwork.example' }).web).toBe('https://deepwork.example');
+  expect(['', 'javascript:alert(1)', 'deepwork.example', 7].map((web) => cleanSite({ web }).web)).toEqual(['', '', '', '']);
   expect(cleanSite({ hours: [[1, '25:00', 'x'], on, on, on, on, on, on], owner: '', services: 'none', email: 5 })).toMatchObject({ owner: 'Amina', services: [], email: 'hello@deepwork.example.com' });
   expect(cleanSite({ hours: [[1, '25:00', 'x'], on, on, on, on, on, on] }).hours[0]).toEqual(on);
 });

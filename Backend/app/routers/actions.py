@@ -275,7 +275,7 @@ def inbox_reply(mid: str, body: ReplyIn, tasks: BackgroundTasks, user: dict = De
         if app_id and app_chat.team_reply(c, app_id, body.text, user["name"]):
             via = "app"
             if m["email"] and not push.reachable(c, app_id):   # their phone can't tell them, so an email does
-                mail.reply_email(c, m["email"], m["name"], body.text, user["name"])
+                mail.reply_email(c, m["email"], m["name"], body.text, user["name"], app_id)
         elif m["email"]:
             via = "email"
             mail.reply_email(c, m["email"], m["name"], body.text, user["name"])

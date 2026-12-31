@@ -3,7 +3,8 @@ import logging
 
 from .. import db
 from ..timefmt import now
-from . import orders
+from . import callbacks, knowledge, orders
+from . import email as mail
 
 log = logging.getLogger("deepwork.app_users")
 
@@ -105,19 +106,54 @@ def export(user: dict) -> dict:
 
 # ---------------------------------------------------------------- closing the account
 
+GONE, LEFT = "Deleted account", "They deleted their account"
+# What stays of a call: how it went, and nothing of what was said in it
+MEASURED = ["lat", "reply_ms", "mood", "ribbon", "stage", "ended_by", "joined_by", "team_call"]
+TO_THEM = ["Customer call back", "Customer call summary", "App download link", mail.CODE]
+
+
+def wipe_calls(c, refs: list[str], why: str) -> None:
+    """Take what was said, and who said it, out of these calls. The calls themselves stay for the counts."""
+    c.execute("DELETE FROM call_audio WHERE call_ref = ANY(%s)", (refs,))
+    c.execute("""UPDATE calls SET caller_name = NULL, caller_phone = %s, title = CASE WHEN channel = 'app' THEN 'A call in the app' ELSE 'A phone call' END,
+                        transcript = '[]'::jsonb, facts = '[]'::jsonb, draft = '{}'::jsonb, summary = %s,
+                        analysis = (SELECT coalesce(jsonb_object_agg(k, v), '{}'::jsonb) FROM jsonb_each(analysis) AS a (k, v) WHERE k = ANY(%s))
+                 WHERE ref = ANY(%s)""", (GONE, why + ", so what was said is gone.", MEASURED, refs))
+
+
+def wipe_handovers(c, refs: list[str], why: str) -> None:
+    """The same for what was handed to the team: nothing is left to do for someone who has left."""
+    c.execute("""UPDATE escalations SET customer_name = %s, phone = '', status = 'resolved', resolved_at = coalesce(resolved_at, now()),
+                        resolved_by = coalesce(resolved_by, 'The app'), resolution = %s,
+                        data = jsonb_build_object('short', %s::text, 'summary', %s::text, 'quote', '', 'suggestion', '', 'order_label', 'No order',
+                                                  'sla_sec', data->'sla_sec', 'timeline', '[]'::jsonb)
+                 WHERE ref = ANY(%s)""", (GONE, why, why, why + ", so what was said is gone.", refs))
+
+
 def delete_account(user: dict) -> None:
-    """Delete the account, its chats, call recordings and what was said in its calls. Orders stay with the studio, which
+    """Delete the account and everything that says who they are or what they said: chats, recordings, calls, hand-overs,
+    call backs, their messages to the team and the saved copies of emails about those. Orders stay with the studio, which
     has to keep its sales records, but no longer belong to an account."""
     uid = user["id"]
     with db.tx() as c:
-        c.execute("DELETE FROM call_audio WHERE call_ref IN (SELECT ref FROM calls WHERE user_id = %s)", (uid,))
-        c.execute("""UPDATE calls SET caller_name = NULL, caller_phone = 'Deleted account', transcript = '[]'::jsonb, facts = '[]'::jsonb,
-                            draft = '{}'::jsonb, summary = 'The caller deleted their account, so what was said is gone.', analysis = analysis - 'recording' - 'agreed'
-                     WHERE user_id = %s""", (uid,))
-        for b in c.execute("UPDATE callbacks SET status = 'cancelled' WHERE user_id = %s AND status = 'booked' AND slot_at > now() RETURNING inbox_id", (uid,)).fetchall():
-            if b["inbox_id"]:   # nobody should ring someone who has left
-                c.execute("""UPDATE inbox_messages SET status = 'done', handled_at = now(), handled_by = 'The app',
-                                    data = data || '{"how": "Cancelled: they deleted their account"}'::jsonb WHERE id = %s""", (b["inbox_id"],))
+        # locked first: a call that has just ended may still be written up (fin_voice.write_up, AppCall._write_up)
+        refs = [r["ref"] for r in c.execute("SELECT ref FROM calls WHERE user_id = %s FOR UPDATE", (uid,)).fetchall()]
+        wipe_calls(c, refs, LEFT)
+        wipe_handovers(c, [r["ref"] for r in c.execute("SELECT ref FROM escalations WHERE call_ref = ANY(%s) OR data->>'app_user' = %s",
+                                                       (refs, str(uid))).fetchall()], LEFT)
+        for b in c.execute("UPDATE callbacks SET status = 'cancelled' WHERE user_id = %s AND status = 'booked' AND slot_at > now() RETURNING inbox_id, slot_at",
+                           (uid,)).fetchall():
+            # the team may count on this call, so its message stays and says that nobody should ring someone who has left
+            c.execute("""UPDATE inbox_messages SET name = %s, email = NULL, phone = NULL, contact = '', body = %s, facts = '[]'::jsonb, replies = '[]'::jsonb,
+                                status = 'done', handled_at = now(), handled_by = 'The app',
+                                data = jsonb_build_object('ini', '?', 'call', true, 'slot', data->'slot', 'read', true, 'how', 'Cancelled: they deleted their account')
+                         WHERE id = %s""", (GONE, f"The call back on {callbacks.label(b['slot_at'])} is cancelled.", b["inbox_id"]))
+        c.execute("DELETE FROM inbox_messages WHERE data->>'app_user' = %s", (str(uid),))
+        knowledge.forget_questions(c, [r["content"] for r in c.execute("""SELECT m.content FROM chat_messages m JOIN chat_sessions s ON s.id = m.session_id
+                                                                          WHERE s.user_id = %s AND m.role = 'user'""", (uid,)).fetchall()])
+        c.execute("UPDATE callbacks SET name = %s, phone = '', email = NULL, topic = '', note = '' WHERE user_id = %s", (GONE, uid))
+        c.execute("DELETE FROM email_log WHERE to_email = %s AND kind = ANY(%s)", (user["email"], TO_THEM))
+        c.execute("DELETE FROM app_links WHERE sent_to = %s", (user["email"],))
         c.execute("DELETE FROM app_codes WHERE email = %s", (user["email"],))
-        c.execute("DELETE FROM app_users WHERE id = %s", (uid,))   # sessions, chats and push tokens go with it
+        c.execute("DELETE FROM app_users WHERE id = %s", (uid,))   # sessions, chats, push tokens and the emails to the team about them go with it
     log.info("app account %s deleted at the person's request", uid)

@@ -5,11 +5,11 @@ import { DAYS } from './words';
 
 export type Day = [open: 0 | 1, opens: string, closes: string];
 export type Price = { code: string; price: string; cents: number | null; days: number | null; av: 'available' | 'limited' | 'paused' };
-export type Site = { hours: Day[]; tz: string; tzLabel: string; owner: string; ownerName: string; email: string; answering: boolean; services: Price[] };
+export type Site = { hours: Day[]; tz: string; tzLabel: string; owner: string; ownerName: string; email: string; answering: boolean; services: Price[]; /** the website's address, or '' */ web: string };
 
 const WEEK: Day = [1, '09:00', '18:00'];
 const HOURS: Day[] = [WEEK, WEEK, WEEK, WEEK, WEEK, WEEK, [0, '09:00', '18:00']];
-const START: Site = { hours: HOURS, tz: 'Asia/Karachi', tzLabel: 'PKT', owner: 'Amina', ownerName: 'Amina Khan', email: 'hello@deepwork.example.com', answering: true, services: [] };
+const START: Site = { hours: HOURS, tz: 'Asia/Karachi', tzLabel: 'PKT', owner: 'Amina', ownerName: 'Amina Khan', email: 'hello@deepwork.example.com', answering: true, services: [], web: '' };
 /** 0 = Monday, as the studio's hours are saved */
 const NAMES = [...DAYS.slice(1), DAYS[0]!];
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -23,6 +23,7 @@ export function cleanSite(d: unknown): Site {
     tz: str(s.tz, START.tz), tzLabel: str(s.tzLabel, START.tzLabel), owner: str(s.owner, START.owner), ownerName: str(s.ownerName, str(s.owner, START.ownerName)),
     email: str(s.email, START.email), answering: s.answering !== false,
     services: Array.isArray(s.services) ? (s.services as Price[]).filter((x) => x && typeof x.code === 'string') : [],
+    web: /^https?:\/\/[^\s/]+$/.test(String(s.web)) ? String(s.web) : '',
   };
 }
 

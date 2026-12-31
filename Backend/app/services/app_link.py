@@ -32,6 +32,11 @@ def _sent_today(way: str, to: str | None = None) -> int:
     return db.one_row(sql + (" AND sent_to = %s" if to else ""), (way, to) if to else (way,))["n"]
 
 
+def prune() -> int:
+    """Who asked for the link is only needed for the limits, and the longest looks back one day."""
+    return db.run("DELETE FROM app_links WHERE created_at < now() - interval '30 days'")
+
+
 def send(to: str) -> dict:
     """Send the link by email, or as a text to a phone number."""
     to = to.strip()

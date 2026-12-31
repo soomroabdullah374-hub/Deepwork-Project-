@@ -53,6 +53,24 @@ Set `ASSEMBLYAI_API_KEY`, `XAI_API_KEY`, `ELEVENLABS_API_KEY` and `PUBLIC_API_UR
 - **Recordings** are kept only for customers who allow it in the app's account, for 30 days.
 - The styles on the dashboard's Agent screen use the voices in `VOICE_WARM`, `VOICE_BRIGHT` and `VOICE_CALM` (ElevenLabs voice ids).
 
+## What is kept, and deleting it
+
+The website's Privacy page (`Webapp/app/privacy`) says what the studio keeps, for how long, and which companies handle it. It asks
+this API (`GET /api/public/privacy`) which of those services are switched on, so it names only the ones in use.
+
+- **Every day** the server deletes recordings of calls in the app after 30 days, recordings of phone calls at Twilio after 90 days,
+  counted website visits after 400 days, sign-in codes after 2 days, and the notification log and asked-for app links after 30 days.
+- **"Delete my account" in the app** removes the account, the chats, the recordings, what was said in the calls and the customer's
+  messages. Orders stay: they are the studio's records.
+- **Someone writes that they want to be deleted**, and has no account in the app:
+
+  ```bash
+  .venv/bin/python -m scripts.forget person@example.com            # shows what there is
+  .venv/bin/python -m scripts.forget person@example.com --delete   # deletes it
+  ```
+
+  It takes a phone number too. Orders are listed and stay.
+
 ## Signing in to the app, and notifications
 
 Customers sign in with a six-digit code by email or with Google. For Google, make an OAuth client of the type "Web

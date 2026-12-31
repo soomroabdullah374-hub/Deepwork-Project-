@@ -12,11 +12,12 @@ from ..config import get_settings
 # The website's pages, by path. Anything else (old links, made-up paths) is not counted.
 PAGES = [("/", "Home"), ("/services", "Services"), ("/pricing", "Pricing"), ("/work", "Work"), ("/contact", "Contact"),
          ("/about", "About"), ("/start-a-project", "Start a project"), ("/track-order", "Track order"), ("/callback", "Call back"),
-         ("/get-app", "Get the app")]
+         ("/get-app", "Get the app"), ("/privacy", "Privacy"), ("/terms", "Terms")]
 DEFAULT_ROWS = ["Home", "Services", "Pricing", "Work", "Contact"]   # shown, at zero, on a day with no visits yet
 BOTS = re.compile(r"bot|crawl|spider|slurp|preview|lighthouse|pagespeed|monitor", re.I)
 ON_SITE_SECONDS = 75     # the page reports every 30 seconds; two missed reports and the visitor has left
 MAX_CALLS = 20
+KEEP_DAYS = 400
 
 
 def page_name(path: str) -> str | None:
@@ -80,5 +81,5 @@ def stats() -> dict:
     return {"now": head["now"], "today": head["today"], "bars": [b["n"] for b in bars], "pages": pages}
 
 
-def prune(days: int = 400) -> int:
-    return db.run("DELETE FROM site_visits WHERE started_at < now() - make_interval(days => %s)", (days,))
+def prune() -> int:
+    return db.run("DELETE FROM site_visits WHERE started_at < now() - make_interval(days => %s)", (KEEP_DAYS,))

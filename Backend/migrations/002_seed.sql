@@ -75,7 +75,7 @@ The team
 - Laiba Noor, graphic designer
 - Fin, the automated assistant
 
-Fin takes calls in the free DeepWork app, for Android and iPhone, at any hour, every day. Calls go over the internet, and the Get the app page on the website has both downloads. Fin says it is an automated assistant at the start of every call and that the call is recorded. Recordings are kept for 90 days, then deleted.
+Fin takes calls in the free DeepWork app, for Android and iPhone, at any hour, every day. Calls go over the internet, and the Get the app page on the website has both downloads. Fin is an automated assistant and says so. Calls are recorded so a person can check the answers. Recordings of calls in the app are kept for 30 days, recordings of calls to a phone number for 90 days, and then they are deleted. In the app, Account has a switch that stops recording, and buttons to delete the recordings, download your data or delete your account. The Privacy page on the website says what we keep, why and for how long.
 
 Studio hours (Pakistan time): Monday to Friday 09:00 to 18:00, Saturday 10:00 to 15:00, closed on Sunday. Fin still takes orders and answers questions when the studio is closed.
 

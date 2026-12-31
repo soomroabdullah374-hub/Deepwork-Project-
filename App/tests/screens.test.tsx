@@ -1,9 +1,10 @@
 /** Every screen, drawn with the code a phone gets, for somebody who is signed in. */
 import { screen } from 'expo-router/testing-library';
+import { Linking } from 'react-native';
 import { SERVICES } from '@/data/services';
 import { handedOver } from './animations';
 import { kept } from './keys';
-import { open, sees, wait, watchForComplaints } from './phone';
+import { open, press, sees, wait, watchForComplaints } from './phone';
 import { asked } from './server';
 
 kept.set('session', 'token-1');
@@ -35,4 +36,13 @@ test.each(SERVICES.map((s) => [s.code, s.name] as const))('/service/%s: %s', asy
   for (let s = 0; s < 12; s++) await wait(1500);        // the picture plays once through
   expect(handedOver.count - before).toBeGreaterThan(5);
   expect(screen.queryAllByText(/undefined|NaN|\[object/)).toEqual([]);
+});
+
+test('Privacy and Terms open on the website', async () => {
+  const opened = jest.spyOn(Linking, 'openURL').mockImplementation(async () => {});
+  await open('/about');
+  await press('Privacy, on our website', 'link');
+  await press('Terms, on our website', 'link');
+  expect(opened.mock.calls.map(([url]) => url)).toEqual(['https://deepwork.example/privacy', 'https://deepwork.example/terms']);
+  opened.mockRestore();
 });

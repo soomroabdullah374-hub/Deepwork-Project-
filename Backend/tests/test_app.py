@@ -644,23 +644,57 @@ def test_profile_settings_and_download(client, phone, call):
     assert "token" not in json.dumps(out).lower()
 
 
-def test_delete_the_account(client, codes, phone, call):
+def test_delete_the_account(client, auth, codes, phone, call):
+    """Whatever names them or repeats what they said goes, wherever it was written down. Their order stays."""
     from app import db
-    sara = phone(name="Sara Ahmed")
+    from app.services import email as mail
+    from app.services import fin_voice
+    sara = phone(name="Zubeida Quraishi")
+    email, uid = sara("GET", "/me")["email"], sara.id
+    sara("PATCH", "/me", {"phone": "0300 7654321", "business": "Zubeida's Bakery"})
     n = sara("POST", "/requests/service", {"code": "GFX-001"})["number"]
     ref = call(sara)
     say(sara, "Talk to a person")
+    say(sara, "Zubeida here, can your robots paint my bakery? Write to me@zubeida.example")
+    assert db.one_row("SELECT question FROM knowledge_gaps WHERE question LIKE 'Zubeida here%%'")["question"] == "Zubeida here, can your robots paint my bakery? Write to …"
     d, t = free(sara)
-    b = sara("POST", "/callbacks", {"date": d, "time": t})
-    uid = sara.id
+    b = sara("POST", "/callbacks", {"date": d, "time": t, "way": "phone", "phone": "0300 7654321", "topic": "A price", "note": "For Zubeida"})
+    past = db.one_row("""INSERT INTO inbox_messages (kind, name, email, contact, body, data) VALUES ('Message', 'Zubeida Quraishi', %s, %s, 'Zubeida wrote this', %s)
+                         RETURNING id""", (email, email, db.jsonb({"app_user": uid})))["id"]
+    with db.tx() as c:
+        c.execute("UPDATE calls SET analysis = analysis || %s, escalation_ref = 'e_gone' WHERE ref = %s",
+                  (db.jsonb({"fields": [["Name", "Zubeida Quraishi"]], "pins": [["Zubeida", "00:01", "#fff"]], "mood": 0.5}), ref))
+        esc = c.execute("""INSERT INTO escalations (ref, rule, reason, customer_name, phone, call_ref, data) VALUES ('e_gone', 'E3', 'Asked for a person', 'Zubeida Quraishi',
+                           '0300 7654321', %s, %s) RETURNING *""", (ref, db.jsonb({"quote": "Zubeida here", "summary": "Zubeida asked", "app_user": uid, "sla_sec": 1800}))).fetchone()
+        mail.escalation_email(c, esc)
+        mail.summary_email(c, email, c.execute("SELECT * FROM calls WHERE ref = %s", (ref,)).fetchone(), "Zubeida asked about a logo.")
+        c.execute("INSERT INTO app_links (sent_to, way) VALUES (%s, 'email')", (email,))
     sara("DELETE", "/me")
     assert sara("GET", "/me", ok=401)
-    assert not db.one_row("SELECT 1 AS x FROM app_users WHERE id = %s", (uid,)) and not db.one_row("SELECT 1 AS x FROM chat_sessions WHERE user_id = %s", (uid,))
+
+    order = db.one_row("SELECT * FROM orders WHERE number = %s", (n,))
+    assert order["user_id"] is None and order["customer_name"] == "Zubeida Quraishi"        # the studio's sales record stays, with its emails
+    with db.tx() as c:
+        for (table,) in [tuple(r.values()) for r in c.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'").fetchall()]:
+            for word in ("Zubeida", "7654321", email):
+                rows = c.execute(f"SELECT * FROM {table} t WHERE t::text ILIKE %s", (f"%{word}%",)).fetchall()
+                left = [r for r in rows if n not in str(r) and not (table in ("orders", "order_items", "order_events") and order["id"] in (r.get("id"), r.get("order_id")))]
+                assert not left, (table, word, left)
     c = db.one_row("SELECT * FROM calls WHERE ref = %s", (ref,))
-    assert c["transcript"] == [] and c["caller_name"] is None and not db.one_row("SELECT 1 AS x FROM call_audio WHERE call_ref = %s", (ref,))
-    assert db.one_row("SELECT user_id FROM orders WHERE number = %s", (n,))["user_id"] is None       # the studio's sales record stays
-    assert db.one_row("SELECT status FROM callbacks WHERE id = %s", (b["id"],))["status"] == "cancelled"
+    assert c["transcript"] == [] and c["analysis"]["mood"] == 0.5 and "fields" not in c["analysis"] and c["caller_phone"] == "Deleted account"
+    assert not db.one_row("SELECT 1 AS x FROM call_audio WHERE call_ref = %s", (ref,)) and not db.one_row("SELECT 1 AS x FROM inbox_messages WHERE id = %s", (past,))
+    e = db.one_row("SELECT * FROM escalations WHERE ref = 'e_gone'")
+    assert e["status"] == "resolved" and e["resolution"] == "They deleted their account"
+    # the team sees that the booked call is off, and every screen still opens
+    booked = db.one_row("SELECT c.status, m.status AS message, m.data->>'how' AS how, m.name FROM callbacks c JOIN inbox_messages m ON m.id = c.inbox_id WHERE c.id = %s", (b["id"],))
+    assert booked == {"status": "cancelled", "message": "done", "how": "Cancelled: they deleted their account", "name": "Deleted account"}
+    for path in ("/api/screens/overview", "/api/screens/calls", f"/api/screens/call?ref={ref}", "/api/screens/escalations", "/api/screens/inbox", "/api/screens/analytics"):
+        assert client.get(path, headers=auth).status_code == 200, path
+    # a call that was still being written up when the account went leaves nothing behind either
+    fin_voice.write_up(ref, [["00:01", "u", "Zubeida again"]], 20, [])
+    assert "Zubeida" not in str(db.one_row("SELECT * FROM calls WHERE ref = %s", (ref,)))
     db.run("DELETE FROM calls WHERE ref = %s", (ref,))
+    db.run("DELETE FROM escalations WHERE ref = 'e_gone'")
 
 
 def test_notifications(client, auth, phone, expo):

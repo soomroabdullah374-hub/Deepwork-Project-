@@ -419,3 +419,7 @@ CREATE INDEX IF NOT EXISTS app_links_sent_idx ON app_links (sent_to, created_at)
 ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS user_id bigint REFERENCES app_users (id) ON DELETE CASCADE;
 ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS extra jsonb;                        -- the card or button under a reply, in the app
 CREATE INDEX IF NOT EXISTS chat_sessions_user_idx ON chat_sessions (user_id) WHERE user_id IS NOT NULL;
+
+-- The app account an email to the team is about. Its saved copy goes when the account is deleted.
+ALTER TABLE email_log ADD COLUMN IF NOT EXISTS user_id bigint REFERENCES app_users (id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS email_log_user_idx ON email_log (user_id) WHERE user_id IS NOT NULL;

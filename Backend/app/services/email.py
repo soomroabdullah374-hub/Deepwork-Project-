@@ -36,26 +36,28 @@ def enabled() -> bool:
 
 
 def queue(conn: Connection, *, kind: str, to: str, ref: str | None, subject: str, body: str, cta: str = "",
-          cta_url: str = "", rows: list[tuple[str, str]] | None = None, type: str = "") -> int | None:
+          cta_url: str = "", rows: list[tuple[str, str]] | None = None, type: str = "", user_id: int | None = None) -> int | None:
     """Save an email to the log. It goes out on the next send pass (right after the request, or within a minute).
-    None when this type of email is switched off in Settings > Email sending."""
+    None when this type of email is switched off in Settings > Email sending. `user_id`: the app account an email to the
+    team is about, so its saved copy goes when that account is deleted."""
     if type and not mail_account.type_on(type, conn):
         return None
     html_body = render_html(subject, body, cta, cta_url, rows)
     row = conn.execute(
-        """INSERT INTO email_log (kind, type, to_email, ref, status, subject, body, cta, html, next_attempt_at)
-           VALUES (%s, %s, %s, %s, 'Queued', %s, %s, %s, %s, now()) RETURNING id""",
-        (kind, type, to, ref, subject, body, cta, html_body),
+        """INSERT INTO email_log (kind, type, to_email, ref, status, subject, body, cta, html, next_attempt_at, user_id)
+           VALUES (%s, %s, %s, %s, 'Queued', %s, %s, %s, %s, now(), (SELECT id FROM app_users WHERE id = %s)) RETURNING id""",
+        (kind, type, to, ref, subject, body, cta, html_body, user_id),
     ).fetchone()
     return row["id"]
 
 
 def queue_type(conn: Connection, type: str, *, kind: str, to: str, ref: str | None, cta_url: str = "", second: str | None = None,
-               rows: list[tuple[str, str]] | None = None, cta: str | None = None, subject: str | None = None, **values) -> int | None:
+               rows: list[tuple[str, str]] | None = None, cta: str | None = None, subject: str | None = None,
+               user_id: int | None = None, **values) -> int | None:
     """One of the emails in the setup screen's list, with the words from there."""
     subj, body, button = email_types.fill(type, second, **values)
     return queue(conn, kind=kind, to=to, ref=ref, subject=subject or subj, body=body, cta=button if cta is None else cta,
-                 cta_url=cta_url, rows=rows, type=type)
+                 cta_url=cta_url, rows=rows, type=type, user_id=user_id)
 
 
 def _para(text: str) -> str:
@@ -359,11 +361,12 @@ def escalation_email(conn: Connection, esc: dict) -> None:
     short = ((esc.get("data") or {}).get("short") or "").rstrip(".")
     reason = esc["reason"].rstrip(".") + (f". {short}" if short and short.lower() != esc["reason"].lower() else "")
     queue_type(conn, "escalation", kind="Owner: escalation", to=s.owner_email, ref=esc["ref"],
-               cta_url=f"{s.dashboard_url}/escalations?id={esc['ref']}", name=esc["customer_name"], time=hhmm(esc["created_at"]), reason=reason)
+               cta_url=f"{s.dashboard_url}/escalations?id={esc['ref']}", user_id=(esc.get("data") or {}).get("app_user"),
+               name=esc["customer_name"], time=hhmm(esc["created_at"]), reason=reason)
 
 
 def callback_email(conn: Connection, name: str, number: str, when: str, topic: str, ref: str | None = None,
-                   was: str | None = None) -> None:
+                   was: str | None = None, user_id: int | None = None) -> None:
     """Tell the owner about a call back to make; `was` when the caller moved an earlier booking."""
     said = f"{name} moved their call back to {when} (was {was})." if was else f"{name} booked a call back for {when}."
     phone.alert("callback", said)
@@ -373,7 +376,7 @@ def callback_email(conn: Connection, name: str, number: str, when: str, topic: s
     queue(conn, kind="Owner: call back needed", to=s.owner_email, ref=ref,
           subject=f"Call back moved: {name}" if was else f"Call back needed: {name}",
           body=said + (f" About: {topic}." if topic else ""), cta="Open in inbox",
-          cta_url=s.dashboard_url + "/inbox", rows=[("Phone", number), ("When", when)] + ([("Was", was)] if was else []))
+          cta_url=s.dashboard_url + "/inbox", rows=[("Phone", number), ("When", when)] + ([("Was", was)] if was else []), user_id=user_id)
 
 
 def busy_line_email(conn: Connection, name: str, number: str, said: str) -> None:
@@ -386,11 +389,11 @@ def busy_line_email(conn: Connection, name: str, number: str, said: str) -> None
           body=said, cta="Open in inbox", cta_url=s.dashboard_url + "/inbox", rows=[("Phone", number), ("When", "as soon as you can")])
 
 
-def message_email(conn: Connection, name: str, contact: str, topic: str, body: str) -> None:
+def message_email(conn: Connection, name: str, contact: str, topic: str, body: str, user_id: int | None = None) -> None:
     s = get_settings()
     queue(conn, kind="Owner: new message", to=s.owner_email, ref=None, subject=f"New message: {name}",
           body=f"{name} wrote about {topic.lower() or 'something'}: {body}", cta="Open in inbox", cta_url=s.dashboard_url + "/inbox",
-          rows=[("Reply to", contact)])
+          rows=[("Reply to", contact)], user_id=user_id)
 
 
 def status_email(conn: Connection, order: dict) -> None:
@@ -478,10 +481,10 @@ def daily_summary() -> bool:
     return True
 
 
-def reply_email(conn: Connection, to: str, name: str, text: str, by: str) -> None:
+def reply_email(conn: Connection, to: str, name: str, text: str, by: str, user_id: int | None = None) -> None:
     """A reply typed in the dashboard inbox."""
     queue(conn, kind="Reply to customer", to=to, ref=None, subject="Re: your message to DeepWork",
-          body=text.strip() + ("" if by.split()[0] in text else f"\n{by}, DeepWork"))
+          body=text.strip() + ("" if by.split()[0] in text else f"\n{by}, DeepWork"), user_id=user_id)
 
 
 def invite_email(conn: Connection, to: str, by: str, link: str, role: str = "Staff") -> None:

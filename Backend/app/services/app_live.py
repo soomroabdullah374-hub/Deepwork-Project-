@@ -1177,7 +1177,7 @@ class AppCall:
                 self.dirty = True
 
     def _store(self, rows: list, draft: dict) -> None:
-        db.run("UPDATE calls SET transcript = %s, draft = %s, analysis = analysis || %s WHERE ref = %s AND status = 'live'",
+        db.run("UPDATE calls SET transcript = %s, draft = %s, analysis = analysis || %s WHERE ref = %s AND status = 'live' AND user_id IS NOT NULL",
                (db.jsonb(rows), db.jsonb(draft), db.jsonb(self._live_analysis()), self.ref))
 
     # ---------------------------------------------------------------- the end
@@ -1270,6 +1270,8 @@ class AppCall:
     def _write_up(self, transcript: list, dur: int, sound: tuple[bytes, int] | None) -> None:
         if sound and any(r[1] in ("u", "p") for r in transcript):
             with db.tx() as c:
+                if not c.execute("SELECT 1 AS x FROM calls WHERE ref = %s AND user_id IS NOT NULL FOR UPDATE", (self.ref,)).fetchone():
+                    return      # they deleted their account right after the call
                 c.execute("INSERT INTO call_audio (call_ref, mp3, secs) VALUES (%s, %s, %s) ON CONFLICT (call_ref) DO NOTHING", (self.ref, *sound))
                 c.execute("UPDATE calls SET analysis = analysis || %s WHERE ref = %s", (db.jsonb({"recording": {"app": True, "secs": sound[1]}}), self.ref))
         fin_voice.write_up(self.ref, transcript, dur, self.lat)
@@ -1400,6 +1402,11 @@ _starting: set[int] = set()     # customers whose call is being connected
 
 def of(user_id: int) -> list[AppCall]:
     return [c for c in LIVE.values() if c.user["id"] == user_id]
+
+
+async def hang_up(user_id: int) -> None:
+    """Their account is being deleted: end the call they are on, or that is ringing."""
+    await asyncio.gather(*(c.end("declined" if c.ringing is not None else "you") for c in of(user_id)))
 
 
 def _setup() -> dict:

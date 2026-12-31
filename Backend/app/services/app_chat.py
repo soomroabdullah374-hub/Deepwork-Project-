@@ -192,7 +192,7 @@ def _to_team(c, user: dict, sid: str, question: str, asked: bool) -> None:
               (name, user["phone"] or None, user["email"], user["email"], body + (f"\n\nEarlier in the chat:\n{said}" if said else ""),
                db.jsonb(facts), db.jsonb(replies), db.jsonb({"ini": ini, "app_chat": str(user["id"]), "app_user": user["id"]}),
                order["number"] if order else None))
-    mail.message_email(c, name, user["email"], "a question in the app's chat", question)
+    mail.message_email(c, name, user["email"], "a question in the app's chat", question, user_id=user["id"])
 
 
 def team_reply(c, user_id: int, text: str, by: str) -> bool:

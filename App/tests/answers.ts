@@ -55,6 +55,6 @@ export const times: Times = { with: 'Amina Khan', phone: me.phone, booked: [book
 
 const week = (n: number): Site['hours'] => Array.from({ length: 7 }, (_, i) => [i < n ? 1 : 0, '09:00', '18:00']);
 export const site: Partial<Site> = {
-  hours: week(6), tz: 'Asia/Karachi', tzLabel: 'PKT', owner: 'Amina', ownerName: 'Amina Khan', email: 'hello@deepwork.example', answering: true,
+  hours: week(6), tz: 'Asia/Karachi', tzLabel: 'PKT', owner: 'Amina', ownerName: 'Amina Khan', email: 'hello@deepwork.example', web: 'https://deepwork.example', answering: true,
   services: [{ code: 'WEB-002', price: '$900', cents: 90_000, days: 10, av: 'available' }, { code: 'GFX-001', price: '$300', cents: 30_000, days: 7, av: 'paused' }, { code: 'VID-002', price: '$45', cents: 4_500, days: 5, av: 'limited' }],
 };
