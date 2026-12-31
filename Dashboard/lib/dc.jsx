@@ -59,11 +59,28 @@ export function dcList(value) {
   return Array.isArray(value) ? value : [];
 }
 
+/** "rtl" for a text in Urdu, also when it starts with a service's English name; nothing for any other text, and nothing for
+    an English note that quotes Urdu ("Asked for a person: ..."). */
+export function dcDir(value) {
+  return typeof value === 'string' && /[\u0600-\u06FF]/.test(value) && !/^[^\u0600-\u06FF]*[a-z][.:!?]\s/i.test(value) ? 'rtl' : undefined;
+}
+
+/** Between words that run from the right, a browser would put a price's dollar sign behind it. The two invisible characters
+    around it keep "$900" together. */
+const prices = (text) => text.replace(/\$\d(?:[\d,.]*\d)?/g, '\u2066$&\u2069');
+
 /** A {{hole}} inside text: rendered in <span class="sc-interp">, like the design runtime. */
 export function dcInterp(value) {
   if (value === undefined || value === null || typeof value === 'boolean') return null;
   if (React.isValidElement(value) || Array.isArray(value)) return value;
-  return <span className="sc-interp">{String(value)}</span>;
+  const text = String(value), dir = dcDir(text);
+  return <span className="sc-interp" dir={dir}>{dir ? prices(text) : text}</span>;
+}
+
+/** One word of a line that is laid out word by word. The direction (dcDir) is the line's: set on each word, it would mix up
+    their order. */
+export function dcWord(value, dir) {
+  return value === null || value === undefined ? null : <span className="sc-interp">{dir ? prices(String(value)) : String(value)}</span>;
 }
 
 /** A {{hole}} inside SVG text. */

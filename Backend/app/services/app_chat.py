@@ -274,19 +274,19 @@ async def reply(user: dict, text: str) -> dict:
             out = await run_in_threadpool(assistant.gate, out, q, before.split("\n")[-1])
             link = BOOK if out.get("tab") == 1 else ORDERS if out.get("tab") == 2 else START if out.get("start") else None
             a = ({"person": True} if out.get("person") else {"unknown": True} if out.get("unknown") else
-                 {"text": out["text"], "link": link, "code": _code_of(out)})
+                 {"text": out["text"], "link": link, "code": _code_of(out)}) | {"lang": out.get("lang", "english"), "asked": out.get("asked", "")}
     if a is None:
         a = await run_in_threadpool(_rules, user, q)
     return await run_in_threadpool(_save, user, sid, q, a, source)
 
 
 def _save(user: dict, sid: str, q: str, a: dict, source: str) -> dict:
-    me = settings_store.owner_first_name()
+    me, lang = settings_store.owner_first_name(), assistant.written_in(q, a.get("lang", ""))
     if a.get("person"):
-        a["text"] = f"Sure. I have passed your chat to {me} with a note of what we discussed. {me} usually replies within an hour on working days."
+        a["text"] = assistant.SAY[lang]["passed"].format(me=me)
     elif a.get("unknown"):
-        a["text"] = f"I want to get that right, so I have passed it to the team. {me} will reply here, usually within an hour."
-        knowledge.record_gap(q, note="Asked in the app")
+        a["text"] = assistant.SAY[lang]["asking"].format(me=me)
+        knowledge.record_gap(*assistant.gap(q, lang, a.get("asked", ""), "Asked in the app"))
     extra = {k: v for k, v in (("card", _card(a["code"], assistant.catalogue()) if a.get("code") else None), ("link", a.get("link"))) if v}
     with db.tx() as c:
         mine = _add(c, sid, "user", q, source)

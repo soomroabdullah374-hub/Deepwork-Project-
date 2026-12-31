@@ -15,7 +15,7 @@ import { EASE, glide, run, type Frames } from '@/ui/motion';
 import { Ring } from '@/ui/ring';
 import { Back, Screen, Scroll, useEdges } from '@/ui/screen';
 import { Tap } from '@/ui/tap';
-import { Field, T } from '@/ui/text';
+import { Field, T, Words } from '@/ui/text';
 import { BRICK, CREAM, GREY, INK, LINE, NIGHT, PEACH, RIM, RUST, SAND, WHITE } from '@/ui/theme';
 import { Failed, Waiting } from '@/ui/wait';
 
@@ -48,14 +48,14 @@ export default function Chatting() {
     const it: Pending = { text, at: new Date().toISOString(), after: newest, wrong: '' };
     setMine(it);
     try {
-      const { messages } = await app<{ messages: Message[] }>('POST', PATH, { message: text });
+      const { messages, passed_on } = await app<{ messages: Message[]; passed_on: boolean }>('POST', PATH, { message: text });
       const have = known<Chat>(PATH) ?? data, ids = new Set(messages.map((m) => m.id));
       learn(PATH, { ...have, messages: [...have.messages.filter((m) => !ids.has(m.id)), ...messages] });
       setMine(null); setNow(Date.now());
       stale('/home');
       const answer = messages.at(-1);
       if (answer) AccessibilityInfo.announceForAccessibility(`Fin: ${answer.text}`);
-      if (answer && /passed (it|your chat) to/.test(answer.text)) setTimeout(() => void askForPush().catch(() => {}), 1500);
+      if (passed_on) setTimeout(() => void askForPush().catch(() => {}), 1500);
     } catch (e) { setMine({ ...it, wrong: problem(e) }); }
   };
   const chip = (t: string) => { if (waiting) return; setUsed([...used, t]); void send(t); };
@@ -147,7 +147,7 @@ function Bubble({ item, now, again }: { item: Item; now: number; again: () => vo
     <A style={[{ maxWidth: '84%', gap: 6, alignSelf: you ? 'flex-end' : 'flex-start', alignItems: you ? 'flex-end' : 'flex-start' }, !item.old && run(COME, 350, { ease: EASE })]}>
       <View style={[{ paddingVertical: 11, paddingHorizontal: 14, borderRadius: 18 }, you ? { backgroundColor: NIGHT, borderBottomRightRadius: 6, opacity: wrong ? 0.6 : 1 }
         : { backgroundColor: m.who === 'team' ? '#E4EEF7' : WHITE, borderWidth: 1, borderColor: m.who === 'team' ? '#C9DBEB' : LINE, borderBottomLeftRadius: 6 }]}>
-        <T s={15} l={22} c={you ? CREAM : INK} selectable>{m.text}</T>
+        <Words t={m.text} s={15} l={22} c={you ? CREAM : INK} selectable />
       </View>
       {m.link && <Button t={m.link.t} to={m.link.to as Href} h={44} r={22} s={14} w={600} bg={RUST} c={WHITE} icon={I.next} is={14} iw={2.6} after style={{ paddingHorizontal: 16 }} />}
       {m.card && <ServiceCard card={m.card} />}

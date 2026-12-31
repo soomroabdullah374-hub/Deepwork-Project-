@@ -1,4 +1,4 @@
-import { ago, clock, day, exactly, initials, length, money, plainDate, shortDate, timer } from '@/lib/words';
+import { ago, clock, day, exactly, initials, length, money, plainDate, prices, shortDate, timer, urdu } from '@/lib/words';
 
 const now = new Date(2026, 11, 31, 15, 30);
 
@@ -26,4 +26,9 @@ test('clocks and lengths', () => {
   expect([clock(new Date(2026, 0, 1, 0, 5)), clock(new Date(2026, 0, 1, 12, 0)), clock(new Date(2026, 0, 1, 18, 3))]).toEqual(['12:05 am', '12:00 pm', '6:03 pm']);
   expect([length(0), length(40), length(130), exactly(192), exactly(60), timer(94_000)]).toEqual(['1 s', '40 s', '2 min', '3 min 12 s', '1 min', '1:34']);
   expect([initials('Amina Khan'), initials('  sara '), initials('')]).toEqual(['AK', 'S', '']);
+});
+
+test('Urdu is read from the right, an English sentence that quotes it is not', () => {
+  expect(['لوگو کتنے کا ہے؟', 'Business Website کی قیمت $900 ہے۔', '$12.50 میں تیار', 'logo kitne ka hai?', 'You asked: لوگو کتنے کا ہے؟'].map(urdu)).toEqual([true, true, true, false, false]);
+  expect(prices('قیمت $2,400 ہے، یا $900.')).toBe('قیمت \u2066$2,400\u2069 ہے، یا \u2066$900\u2069.');
 });

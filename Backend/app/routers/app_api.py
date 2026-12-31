@@ -284,7 +284,7 @@ async def chat(body: ChatIn, tasks: BackgroundTasks, user: dict = Depends(app_us
     if not body.message.strip():
         raise HTTPException(422, "Type a message first.")
     out = await app_chat.reply(user, body.message)
-    if out.pop("passed_on"):
+    if out["passed_on"]:
         tasks.add_task(mail.send_pending)
     return out
 

@@ -464,11 +464,15 @@ class TestIn(BaseModel):
 async def test_question(body: TestIn, user: dict = Depends(current_user)):
     """Show which pieces of the knowledge base match a question, and what Fin would answer."""
     import asyncio
-    hits = await asyncio.to_thread(knowledge.search, body.question, 3)
     ans = await assistant.preview(body.question)
+    hits = await asyncio.to_thread(knowledge.search, body.question, 3)
+    if ans.get("asked"):     # asked in Urdu: the passages are found with the question in English
+        english = await asyncio.to_thread(knowledge.search, ans["asked"], 3)
+        hits = english if english and (not hits or english[0][1] >= hits[0][1]) else hits
     # kb: the answer leans on the knowledge base, so the hand-over threshold applies to it
     return {"hits": hits, "answer": ans["text"], "source": ans.get("src", ""), "by": ans["by"],
-            "kb": ans["kb"], "unknown": ans["unknown"], "threshold": knowledge.threshold()}
+            "kb": ans["kb"], "unknown": ans["unknown"], "threshold": knowledge.threshold(),
+            "asked": ans.get("asked", ""), "handover": assistant.SAY[ans.get("lang", "english")]["handover"]}
 
 
 class ThresholdIn(BaseModel):

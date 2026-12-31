@@ -706,3 +706,36 @@ def test_limits_count_each_phone_on_its_own(client, phone):
         sara("POST", "/chat", {"message": "Start a project"})
     assert "wait a minute" in sara("POST", "/chat", {"message": "Start a project"}, ok=429)["detail"]
     omar("POST", "/chat", {"message": "Start a project"})
+
+
+def test_the_chat_in_the_app_answers_in_urdu(client, auth, phone, settings, monkeypatch):
+    from app import db
+    from app.services import assistant, settings_store
+    settings.anthropic_api_key = "test-key"
+    base = {"reply": "", "service_code": "none", "source": "none", "action": "none", "suggestions": [], "unanswered": False}
+    answers = {
+        "لوگو کتنے کا ہے؟": base | {"reply": "لوگو اور برانڈ کٹ $300 کی ہے۔", "service_code": "GFX-001", "source": "Price list", "language": "urdu", "in_english": "How much is a logo?"},
+        "کسی انسان سے بات کرا دیں": base | {"reply": "ضرور۔", "action": "person", "language": "urdu", "in_english": "Let me talk to a person"},
+        "Kya aap menu bhi chhaapte hain?": base | {"reply": "Pata nahi.", "unanswered": True, "language": "roman_urdu", "in_english": "Do you print menus too?"},
+    }
+
+    async def claude(told, history, asked, schema):
+        return answers[asked.split("\n")[-1]]
+    monkeypatch.setattr(assistant, "_claude", claude)
+    sara, me = phone(name="Sara Ahmed"), settings_store.owner_first_name()
+    a = say(sara, "لوگو کتنے کا ہے؟")
+    assert a["text"] == "لوگو اور برانڈ کٹ $300 کی ہے۔" and a["card"]["code"] == "GFX-001"
+    try:
+        out = sara("POST", "/chat", {"message": "کسی انسان سے بات کرا دیں"})
+        assert out["passed_on"] and out["messages"][1]["text"] == assistant.SAY["urdu"]["passed"].format(me=me)
+        out = sara("POST", "/chat", {"message": "Kya aap menu bhi chhaapte hain?"})
+        assert out["passed_on"] and out["messages"][1]["text"] == assistant.SAY["roman_urdu"]["asking"].format(me=me)
+        # the team reads their own words in the inbox, and the list of open questions has it in English
+        m = next(x for x in client.get("/api/screens/inbox", headers=auth).json()["M"] if x["name"] == "Sara Ahmed")
+        assert "Kya aap menu bhi chhaapte hain?" in m["body"] and "کسی انسان سے بات کرا دیں" in m["body"]
+        assert db.one_row("SELECT note FROM knowledge_gaps WHERE question = 'Do you print menus too?'")["note"] == "Asked in the app, in Urdu"
+    finally:
+        db.run("DELETE FROM knowledge_gaps WHERE question = 'Do you print menus too?'")
+    # without a model Urdu script is still answered in Urdu
+    settings.anthropic_api_key = ""
+    assert say(sara, "کیا آپ مینو چھاپتے ہیں؟")["text"] == assistant.SAY["urdu"]["asking"].format(me=me)

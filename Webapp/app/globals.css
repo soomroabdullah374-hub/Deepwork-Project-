@@ -18,3 +18,9 @@ body {
     display: block;
   }
 }
+
+/* A line in Urdu that is cut off with an ellipsis: keep its beginning, which is on the right. */
+[style*="ellipsis"]:has(> .sc-interp[dir="rtl"]:only-child) {
+  direction: rtl;
+  text-align: left;
+}

@@ -1,5 +1,6 @@
 import { createContext, useContext, type ComponentRef, type ReactNode, type Ref } from 'react';
 import { Platform, StyleSheet, Text, TextInput, type StyleProp, type TextInputProps, type TextProps, type TextStyle } from 'react-native';
+import { prices, urdu } from '@/lib/words';
 import { INK, font, type Face, type Weight } from './theme';
 
 type Look = {
@@ -34,6 +35,12 @@ export function T({ s, w, c, l, f, ls, center, style, children, ...rest }: TProp
       <Text maxFontSizeMultiplier={1.3} {...rest} style={[PLAIN, own, style]}>{children}</Text>
     </Around.Provider>
   );
+}
+
+/** A paragraph that somebody wrote or said. Urdu starts on the right, and its letters need taller lines. */
+export function Words({ t, l, style, ...look }: Omit<TProps, 'children'> & { t: string }) {
+  const right = urdu(t);
+  return <T l={right && l ? Math.round(l * 1.35) : l} style={[right && { writingDirection: 'rtl', textAlign: 'right' }, style]} {...look}>{right ? prices(t) : t}</T>;
 }
 
 /** A heading: the design sets nearly all of them in the serif. */

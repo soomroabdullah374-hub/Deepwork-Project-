@@ -265,9 +265,31 @@ def from_script(body: dict):
     return "I can help with that. What would you like to know?"
 
 
+def _typed(reply: str, language: str, in_english: str, **more) -> dict:
+    return {"reply": reply, "service_code": "none", "source": "none", "action": "none", "suggestions": [], "unanswered": False,
+            "language": language, "in_english": in_english} | more
+
+
+# questions typed in the chat, in Urdu; anything else is answered by the rules, as when Grok can't be reached
+TYPED = {
+    "ویب سائٹ کتنے کی بنتی ہے؟": _typed("Business Website کی قیمت $900 ہے اور عام طور پر 10 دن میں تیار ہو جاتی ہے۔ آن لائن دکان چاہیے ہو تو وہ $2,400 کی ہے۔", "urdu", "How much is a website?",
+                                      service_code="WEB-002", source="Price list", suggestions=["کتنے دن لگتے ہیں؟", "ادائیگی کیسے ہوتی ہے؟"]),
+    "کیا بعد میں تبدیلیاں ہو سکتی ہیں؟": _typed("جی ہاں۔ دو بار کی تبدیلیاں قیمت میں شامل ہیں، اس کے بعد ہر تبدیلی کا الگ حساب ہوتا ہے۔", "urdu", "Are revisions included?", source="Services FAQ"),
+    "کیا آپ پیزا بناتے ہیں؟": _typed("معلوم نہیں۔", "urdu", "Do you make pizza?", unanswered=True),
+    "logo kitne ka hai?": _typed("Logo aur Brand Kit $300 ki hai, aur 7 din mein tayyar ho jati hai.", "roman_urdu", "How much is a logo?", service_code="GFX-001", source="Price list", suggestions=["Payment kaise hoti hai?"]),
+    "مجھے کسی انسان سے بات کرنی ہے": _typed("ضرور۔", "urdu", "I want to talk to a person", action="person"),
+}
+
+
+def from_chat(body: dict) -> dict | None:
+    last = body["messages"][-1]["content"]
+    return next((answer for asked, answer in TYPED.items() if last.rstrip().endswith(asked)), None)
+
+
 def main() -> None:
     voices = Voices(pace=0.062)
     voices.answer = from_script
+    voices.forms["answer"] = from_chat
     playing = {"on": True, "word": 0.14}
 
     async def play() -> None:

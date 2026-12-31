@@ -691,3 +691,75 @@ def test_fin_says_whether_there_is_a_number_to_dial(client, auth):
             settings_store.put("website", site, "Amina", c)
     docs = " ".join(d["body"] for d in db.all_rows("SELECT body FROM knowledge_docs"))
     assert "0000 0000" not in docs and "Fin takes calls in the free DeepWork app" in docs
+
+
+def wrote(reply, language, in_english, **more):
+    """An answer the way the models give it."""
+    return {"reply": reply, "service_code": "none", "source": "none", "action": "none", "suggestions": [], "unanswered": False,
+            "language": language, "in_english": in_english} | more
+
+
+def test_the_typed_chat_understands_urdu(client, auth, settings, monkeypatch):
+    from app import db
+    from app.services import assistant
+    settings.anthropic_api_key = "test-key"
+    answers = {
+        "کیا آپ تبدیلیاں کرتے ہیں؟": wrote("جی ہاں، دو بار تبدیلیاں شامل ہیں۔", "urdu", "Do you do revisions?", source="Services FAQ", suggestions=["قیمت کیا ہے؟"]),
+        "کیا آپ فلٹر ایپس بناتے ہیں؟": wrote("جی ہاں، بناتے ہیں۔", "urdu", "Do you build Flutter apps?", source="Services FAQ"),
+        "kya aap flutter apps banate hain?": wrote("Ji haan.", "roman_urdu", "Do you build Flutter apps?", source="Services FAQ"),
+        "Do you build Flutter apps?": wrote("Yes, we do.", "english", "Do you make apps and websites?", source="Services FAQ"),
+        "And then?": wrote("The rest is paid on delivery.", "english", "What is paid after the advance?", source="Payment policy"),
+        "بم کیسے بنتا ہے؟": {"refused": True},
+    }
+    system = []
+
+    async def claude(told, history, asked, schema):
+        system.append(told)
+        assert schema["required"] == list(schema["properties"])
+        return answers[asked.split("\n")[-1]]
+    monkeypatch.setattr(assistant, "_claude", claude)
+
+    def ask(q, **more):
+        a = client.post("/api/public/assistant", json={"message": q} | more).json()
+        assert "asked" not in a and "lang" not in a, "for our own use only"
+        return a
+    try:
+        # the documents are in English: the question is looked up in English
+        a = ask("کیا آپ تبدیلیاں کرتے ہیں؟")
+        assert a["text"] == "جی ہاں، دو بار تبدیلیاں شامل ہیں۔" and a["chips"] == ["قیمت کیا ہے؟"]
+        # nothing about it in the documents: handed over, in the way they write
+        a = ask("کیا آپ فلٹر ایپس بناتے ہیں؟")
+        assert a["text"] == assistant.SAY["urdu"]["handover"] and a["chips"] == ["کسی فرد سے بات کریں"]
+        assert ask("kya aap flutter apps banate hain?")["text"] == assistant.SAY["roman_urdu"]["handover"]
+        assert ask("بم کیسے بنتا ہے؟")["text"] == assistant.SAY["urdu"]["refused"]
+        # in English their own words count, not how the model puts them, unless there are none to look up
+        assert ask("Do you build Flutter apps?")["text"] == assistant.HANDOVER
+        assert ask("And then?")["text"] == "The rest is paid on delivery."
+        # the team's list has the question once, in English
+        gaps = db.all_rows("SELECT question, asked, note FROM knowledge_gaps WHERE question ILIKE '%%flutter%%' AND status = 'open'")
+        assert len(gaps) == 1 and gaps[0]["question"] == "Do you build Flutter apps?" and gaps[0]["asked"] >= 3
+        assert "{" not in system[0] and "Roman Urdu" in system[0]
+        # the dashboard's test shows the same: the English passages, and what the question was read as
+        r = client.post("/api/knowledge/test", json={"question": "کیا آپ تبدیلیاں کرتے ہیں؟"}, headers=auth).json()
+        assert r["asked"] == "Do you do revisions?" and "revisions" in r["hits"][0][2] and r["hits"][0][1] >= r["threshold"]
+        assert client.post("/api/knowledge/test", json={"question": "Do you build Flutter apps?"}, headers=auth).json()["asked"] == ""
+    finally:
+        db.run("DELETE FROM knowledge_gaps WHERE question ILIKE '%%flutter%%' AND note LIKE 'Asked on the website chat%%'")
+    # without any model
+    settings.anthropic_api_key = ""
+    assert ask("کیا آپ فلٹر ایپس بناتے ہیں؟")["text"] == assistant.SAY["urdu"]["handover"]
+    db.run("DELETE FROM knowledge_gaps WHERE question LIKE '%%فلٹر%%'")
+
+
+def test_documents_in_urdu_are_searched_too(client, auth):
+    from app import db
+    from app.services import assistant, knowledge
+    db.run("""INSERT INTO knowledge_docs (title, kind, status, body, chunks) VALUES ('Urdu FAQ', 'FAQ', 'Live', %s, 2)""",
+           ("کیا آپ تصویری کتابیں بناتے ہیں؟ جی ہاں، بچوں کی تصویری کتابیں بنائی جاتی ہیں، بیس صفحوں تک۔\nکام پیر سے ہفتہ تک ہوتا ہے، اتوار کو دفتر بند رہتا ہے۔",))
+    try:
+        hit = knowledge.search("کیا آپ بچوں کی تصويری كتابیں بناتے ہیں؟")[0]      # typed with Arabic letters
+        assert hit[0] == "Urdu FAQ" and hit[1] >= 0.6
+        assert assistant.rules_or_kb("کیا آپ تصویری کتابیں بناتے ہیں؟")["text"] == "جی ہاں، بچوں کی تصویری کتابیں بنائی جاتی ہیں، بیس صفحوں تک۔"
+        assert not knowledge.words("کیا آپ یہ کرتے ہیں؟") and knowledge.words("۵۰ فیصد") == ["50", "فیصد"]
+    finally:
+        db.run("DELETE FROM knowledge_docs WHERE title = 'Urdu FAQ'")

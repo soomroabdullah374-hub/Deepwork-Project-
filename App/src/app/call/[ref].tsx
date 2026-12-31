@@ -17,7 +17,7 @@ import { EASE, blink, glide, rise, run, trace } from '@/ui/motion';
 import { Ring } from '@/ui/ring';
 import { Back, Screen, Scroll, useEdges, type Scroller } from '@/ui/screen';
 import { Tap } from '@/ui/tap';
-import { Field, H, T } from '@/ui/text';
+import { Field, H, T, Words } from '@/ui/text';
 import { BLUSH, BRICK, CLAY, CREAM, GREY, INK, LINE, MINT, MOSS, NIGHT, PINE, RIM, RUST, SAND, SKY, WHITE } from '@/ui/theme';
 import { Failed, Note, Waiting } from '@/ui/wait';
 
@@ -193,7 +193,7 @@ function Said({ lines }: { lines: CallSummary['lines'] }) {
         <Col g={10} style={{ paddingTop: 4, paddingHorizontal: 16, paddingBottom: 16 }}>
           {lines.map((l, k) => {
             const [who, c, edge] = SPEAKER[l.who];
-            return <Col key={k} g={2} style={{ paddingLeft: 10, borderLeftWidth: 2, borderLeftColor: edge }}><T s={11} w={700} c={c}>{who}</T><T s={14} l={21}>{l.t}</T></Col>;
+            return <Col key={k} g={2} style={{ paddingLeft: 10, borderLeftWidth: 2, borderLeftColor: edge }}><T s={11} w={700} c={c}>{who}</T><Words t={l.t} s={14} l={21} /></Col>;
           })}
         </Col>
       )}

@@ -19,6 +19,17 @@ PHRASES = [(re.compile(r"\bhow much\b"), " price "), (re.compile(r"\bhow long\b"
            (re.compile(r"\bmoney back\b"), " refund ")]
 PRICE_LIST = "Price list"
 
+# Urdu, for documents and questions in Urdu script: small words that say nothing about the subject, and letters that are
+# typed in more than one way
+URDU = re.compile(r"[\u0600-\u06ff]")
+QUOTES_URDU = re.compile(r"[^\u0600-\u06ff]*[a-z][.:!?]\s", re.I)     # an English sentence first: "Asked for a person: ..."
+STOP |= set("""کیا ہے ہیں ہوں ہو تھا تھی تھے گا گی گے کا کی کے کو سے میں پر تک نے اور یا بھی ہی تو کہ جو یہ وہ اس ان آپ اپ ہم مجھے مجھ میرا میری میرے آپکا
+آپکی آپکے ہمیں ہمارا ہماری ہمارے کر کرتے کرتی کرتا کرنا کرنے کریں کیسے کون کب کہاں کوئی کچھ ایک نہیں ہوتا ہوتی ہوتے سکتے سکتا سکتی چاہیے چاہتا چاہتی چاہتے
+جی ہاں اگر لیے لئے ساتھ والا والی والے بتائیں السلام علیکم وعلیکم سلام شکریہ براہ مہربانی پلیز""".split())
+LETTERS = str.maketrans({"ي": "ی", "ى": "ی", "ئ": "ی", "ك": "ک", "ه": "ہ", "ة": "ہ", "ۃ": "ہ", "ۀ": "ہ", "ۂ": "ہ", "ھ": "ہ", "أ": "ا", "إ": "ا", "آ": "ا", "ؤ": "و", "ۓ": "ے",
+                         "ـ": "", **{chr(c): "" for c in range(0x064B, 0x0653)}, **{chr(0x06F0 + d): str(d) for d in range(10)}, **{chr(0x0660 + d): str(d) for d in range(10)}})
+STOP |= {w.translate(LETTERS) for w in STOP if URDU.search(w)}
+
 
 # Words a caller uses for something the documents say another way. A question word also matches its alternatives.
 SAME = [
@@ -46,10 +57,10 @@ for _group in SAME:
 
 
 def words(text: str) -> list[str]:
-    t = text.lower()
+    t = text.lower().translate(LETTERS)
     for rx, sub in PHRASES:
         t = rx.sub(sub, t)
-    return [w for w in re.findall(r"[a-z0-9$]+", t) if w not in STOP and len(w) > 1]
+    return [w for w in re.findall(r"[a-z0-9$]+|[\u0621-\u064a\u066e-\u06d3]+", t) if w not in STOP and len(w) > 1]
 
 
 def chunks(body: str) -> list[str]:

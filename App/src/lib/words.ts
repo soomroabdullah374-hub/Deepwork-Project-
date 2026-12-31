@@ -2,6 +2,11 @@
 export const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 export const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
+/** Urdu reads from right to left, also when it starts with a service's English name; an English sentence with Urdu after it doesn't. */
+export const urdu = (t: string) => /[\u0600-\u06FF]/.test(t) && !/^[^\u0600-\u06FF]*[a-z][.:!?]\s/i.test(t);
+/** Between Urdu words a phone would put a price's dollar sign behind it; two invisible characters keep "$900" together. */
+export const prices = (t: string) => t.replace(/\$\d(?:[\d,.]*\d)?/g, '\u2066$&\u2069');
+
 /** 240000 -> "$2,400", 1250 -> "$12.50" */
 export function money(cents: number): string {
   const whole = Math.trunc(Math.abs(cents) / 100), rest = Math.round(Math.abs(cents) % 100);

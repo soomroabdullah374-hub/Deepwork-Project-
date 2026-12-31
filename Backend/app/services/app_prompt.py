@@ -73,7 +73,7 @@ TOOLS = [
          "required": ["rule", "reason", "summary", "quote"]}},
     {"name": "note_unanswered",
      "description": "Record a question you could not answer from the price list or the knowledge base, so the team can add the answer.",
-     "input_schema": {"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]}},
+     "input_schema": {"type": "object", "properties": {"question": {"type": "string", "description": "The question, in English"}}, "required": ["question"]}},
     {"name": "end_call",
      "description": "Hang up after they said goodbye and you said goodbye too.",
      "input_schema": {"type": "object", "properties": {}}},

@@ -9,7 +9,7 @@ import { useEvery } from '@/lib/data';
 import { changeMe, useMe } from '@/lib/session';
 import { useSite } from '@/lib/site';
 import type { Lang } from '@/lib/types';
-import { firstName, timer } from '@/lib/words';
+import { firstName, prices, timer, urdu } from '@/lib/words';
 import { A, Col, Row } from '@/ui/box';
 import { Button, Link } from '@/ui/button';
 import { Icon, I } from '@/ui/icon';
@@ -47,7 +47,6 @@ const glow = (px: number) => ({
   '0%': { boxShadow: '0 0 0 0px rgba(181,83,47,0.6)' }, '70%': { boxShadow: `0 0 0 ${px}px rgba(181,83,47,0)` }, '100%': { boxShadow: '0 0 0 0px rgba(181,83,47,0.6)' },
 });
 const FILL = { from: { opacity: 0, transform: [{ translateX: -6 }] }, to: { opacity: 1, transform: [{ translateX: 0 }] } };
-const URDU = /[\u0600-\u06FF]/;
 const NIL: Card = { fields: [['Service', ''], ['Price', ''], ['Details', ''], ['Live by', '']], n: 0, full: false };
 
 /** What the call looks like right now, in one word. */
@@ -233,12 +232,12 @@ function Trouble({ code, text }: { code: string; text: string }) {
 }
 
 function Caption({ l, last }: { l: Line; last: boolean }) {
-  const you = l.who === 'you', urdu = URDU.test(l.text), s = last ? 17 : 14;
+  const you = l.who === 'you', ur = urdu(l.text), s = last ? 17 : 14;
   return (
     <A style={[{ gap: 3, alignItems: you ? 'flex-end' : 'flex-start' }, run(rise(10), 350)]}>
       <View style={{ opacity: last ? 1 : 0.55, gap: 3, maxWidth: '92%', alignItems: you ? 'flex-end' : 'flex-start' }}>
         <T s={11} w={700} c={you ? PEACH : CLAY}>{l.by}</T>
-        <T s={s} l={Math.round((last ? 25 : 20) * (urdu ? 1.35 : 1))} c={CREAM} f={last && l.who === 'fin' && !urdu ? 'serif' : 'sans'} style={{ textAlign: urdu || you ? 'right' : 'left', ...(urdu ? { writingDirection: 'rtl' } : null) }}>{l.text}</T>
+        <T s={s} l={Math.round((last ? 25 : 20) * (ur ? 1.35 : 1))} c={CREAM} f={last && l.who === 'fin' && !ur ? 'serif' : 'sans'} style={{ textAlign: ur || you ? 'right' : 'left', ...(ur ? { writingDirection: 'rtl' } : null) }}>{ur ? prices(l.text) : l.text}</T>
       </View>
     </A>
   );

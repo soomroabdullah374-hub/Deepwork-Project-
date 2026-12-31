@@ -357,3 +357,11 @@ def test_the_app_link(client, auth, gmail, settings, monkeypatch):
     deps.forms_limit.hits.clear()
     assert say("0300 1234567").json() == {"ok": True, "way": "text", "to": "0300 1234567"}
     assert texts[0][0] == "+923001234567" and settings.site_url + "/get-app" in texts[0][1]
+
+
+def test_urdu_in_an_email_starts_on_the_right():
+    from app.services import email
+    page = email.render_html("Your message", "Hi Sara,\nجی، ہم ابھی دیکھتے ہیں۔\nBusiness Website کی قیمت $900 ہے۔\nYou wrote: مجھے بات کرنی ہے")
+    lines = [x for x in page.split("<p") if "font-size:16px" in x]
+    assert [' dir="rtl"' in x and "text-align:right" in x for x in lines] == [False, True, True, False]
+    assert "قیمت \u2066$900\u2069 ہے" in page

@@ -456,8 +456,8 @@ def test_muting(studio):
     line, _ = studio.customer().talk()
     ear = studio.voices.ear()
     studio.say("I would like to", done=False)
-    line.send(type="mute", on=True)
     studio.voices.replies = ["Go ahead."]
+    line.send(type="mute", on=True)
     line.wait("you", done=True, text="I would like to")     # what was said before the button counts
     line.heard("Go ahead.")
     sent = ear.bytes

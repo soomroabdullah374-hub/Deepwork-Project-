@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import html
 import logging
+import re
 import threading
 import time
 from datetime import timedelta
@@ -20,6 +21,7 @@ from .. import db
 from ..config import get_settings
 from ..timefmt import MONTHS, hhmm, local, local_midnight, now, today_local
 from . import email_types, mail_account, phone, settings_store
+from .knowledge import QUOTES_URDU, URDU
 from .orders import first_name, items_for, latest_link, line_name, money
 
 log = logging.getLogger("deepwork.email")
@@ -56,6 +58,15 @@ def queue_type(conn: Connection, type: str, *, kind: str, to: str, ref: str | No
                  cta_url=cta_url, rows=rows, type=type)
 
 
+def _para(text: str) -> str:
+    """One paragraph. In Urdu it starts on the right, and two invisible characters keep a price's dollar sign in front."""
+    rtl = URDU.search(text) and not QUOTES_URDU.match(text)
+    if rtl:
+        text = re.sub(r"\$\d(?:[\d,.]*\d)?", "\u2066\\g<0>\u2069", text)
+    side, align = (' dir="rtl"', ";text-align:right") if rtl else ("", "")
+    return f'<p{side} style="margin:0 0 12px;font-size:16px;line-height:24px;color:#141413{align}">{html.escape(text)}</p>'
+
+
 def render_html(subject: str, body: str, cta: str = "", cta_url: str = "", rows: list[tuple[str, str]] | None = None) -> str:
     """The email around the text."""
     esc = html.escape
@@ -69,7 +80,7 @@ def render_html(subject: str, body: str, cta: str = "", cta_url: str = "", rows:
     if cta and cta_url:
         button = (f'<p style="margin:24px 0 0"><a href="{esc(cta_url)}" style="display:inline-block;background:#B5532F;color:#FFFFFF;'
                   f'text-decoration:none;font-weight:600;font-size:15px;padding:12px 18px;border-radius:10px">{esc(cta)}</a></p>')
-    paras = "".join(f'<p style="margin:0 0 12px;font-size:16px;line-height:24px;color:#141413">{esc(p)}</p>' for p in body.split("\n") if p.strip())
+    paras = "".join(_para(p) for p in body.split("\n") if p.strip())
     app = esc(get_settings().site_url.rstrip("/") + "/get-app")
     return f"""<!doctype html><html><body style="margin:0;background:#FAF9F5;font-family:Inter,Segoe UI,Arial,sans-serif">
 <table role="presentation" width="100%" style="background:#FAF9F5;padding:32px 12px"><tr><td align="center">
