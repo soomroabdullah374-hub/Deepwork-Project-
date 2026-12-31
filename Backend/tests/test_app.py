@@ -638,6 +638,7 @@ def test_profile_settings_and_download(client, phone, call):
     sara("POST", "/callbacks", {"date": d, "time": t, "topic": "A price"})
     out = sara("GET", "/me/export")
     assert out["account"]["name"] == "Sara Ahmed" and out["orders"][0]["number"] == n and out["orders"][0]["services"][0]["price"] == "$300"
+    assert out["account"]["sign_in"] == "With a code by email" and out["settings"]["language"] == "Urdu" and out["settings"]["how_fast_fin_speaks"] == "Faster"
     assert out["calls"][0]["reference"] == ref and [x["who"] for x in out["calls"][0]["what_was_said"]] == ["Fin", "You", "Fin"]
     assert out["call_backs"][0]["about"] == "A price" and [x["who"] for x in out["chat"]] == ["You", "Fin"] and out["phones"][0]["phone"] == "iPhone 16"
     assert "token" not in json.dumps(out).lower()

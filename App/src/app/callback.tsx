@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { AppState, BackHandler, Linking, View } from 'react-native';
+import { BackHandler, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import Svg, { Path } from 'react-native-svg';
 import { useLocalSearchParams } from 'expo-router';
@@ -7,7 +7,7 @@ import { pick, useServices } from '@/data/services';
 import { app, ApiError, problem } from '@/lib/api';
 import { addToCalendar } from '@/lib/calendar';
 import { stale, useData } from '@/lib/data';
-import { askForPush, pushAllowed } from '@/lib/push';
+import { askForPush } from '@/lib/push';
 import { clock12, elsewhere, hoursLine, studioMoment, studioNow, useSite, zoneCity } from '@/lib/site';
 import type { Booking, Times } from '@/lib/types';
 import { DAYS, MONTHS, clock, day as dayWord, daysAway, plainDate } from '@/lib/words';
@@ -17,6 +17,7 @@ import { Icon, I } from '@/ui/icon';
 import { AboveKeyboard, useKeyboard } from '@/ui/keyboard';
 import { EASE, rise, run, trace, type Frames } from '@/ui/motion';
 import { Back, Screen, Scroll, useBack, useEdges } from '@/ui/screen';
+import { Silent } from '@/ui/silent';
 import { Tap } from '@/ui/tap';
 import { Field, H, T } from '@/ui/text';
 import { BRICK, CREAM, GREY, INK, LEAF, LINE, MINT, MIST, NIGHT, PEACH, PINE, RIM, RUST, SAND, WHITE } from '@/ui/theme';
@@ -240,7 +241,7 @@ function Booked({ b, by, change }: { b: Booking; by: string; change: () => void 
         <T s={14} l={21} c={MIST} center>{b.way === 'app' ? 'Keep notifications on. Your phone rings inside the DeepWork app.' : `We will call ${b.phone}.`}</T>
         <View style={{ paddingVertical: 4, paddingHorizontal: 10, borderRadius: 999, backgroundColor: '#2E2D29' }}><T f="mono" s={12} c={CREAM}>{b.ref}</T></View>
       </A>
-      {b.way === 'app' && <Silent />}
+      {b.way === 'app' && <Silent why="Your phone cannot ring for this call. Tap here to turn them on." />}
       <Col g={10} style={{ padding: 16, borderRadius: 22, backgroundColor: WHITE, borderWidth: 1, borderColor: LINE }}>
         {[['About', b.topic || 'Not given'], ['Reminder', '15 minutes before'], ['With', `${by}, or whoever is free`]].map(([k, v]) => (
           <Row key={k} g={10} style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}><T c={GREY}>{k}</T><T w={600} style={{ flexShrink: 1, textAlign: 'right' }}>{v}</T></Row>
@@ -251,23 +252,5 @@ function Booked({ b, by, change }: { b: Booking; by: string; change: () => void 
       <Button t="Change the time" onPress={change} h={48} s={15} w={600} bg={WHITE} c={INK} line={RIM} />
       <Link t="Rather talk to Fin now?" to="/call" c={RUST} line />
     </Scroll>
-  );
-}
-
-/** Notifications are off, so a call could not ring. */
-function Silent() {
-  const [off, setOff] = useState(false);
-  useEffect(() => {
-    const look = () => void pushAllowed().then((a) => setOff(a === 'no'), () => {});
-    look();
-    const s = AppState.addEventListener('change', (x) => { if (x === 'active') look(); }), t = setInterval(look, 4000);
-    return () => { s.remove(); clearInterval(t); };
-  }, []);
-  if (!off) return null;
-  return (
-    <Tap onPress={() => void Linking.openSettings()} label="Notifications are off. Open settings" style={{ gap: 2, paddingVertical: 12, paddingHorizontal: 14, borderRadius: 18, backgroundColor: '#FBEDE6' }}>
-      <T s={15} w={600} c={BRICK}>Notifications are off</T>
-      <T s={13} l={19} c={BRICK}>Your phone cannot ring for this call. Tap here to turn them on.</T>
-    </Tap>
   );
 }

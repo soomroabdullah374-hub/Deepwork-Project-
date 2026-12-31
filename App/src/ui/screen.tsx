@@ -1,6 +1,6 @@
 import { useCallback, useRef, type ComponentRef, type ReactNode, type Ref } from 'react';
 import { RefreshControl, ScrollView, View, type ScrollViewProps, type StyleProp, type ViewStyle } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useIsFocused, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Icon, I } from './icon';
@@ -18,7 +18,7 @@ export function useEdges(top: number, bottom = 0) {
 export function Screen({ dark = false, bg, style, children }: { dark?: boolean; bg?: string; style?: StyleProp<ViewStyle>; children: ReactNode }) {
   return (
     <View style={[{ flex: 1, backgroundColor: bg ?? (dark ? NIGHT : CREAM) }, style]}>
-      <StatusBar style={dark ? 'light' : 'dark'} />
+      {useIsFocused() && <StatusBar style={dark ? 'light' : 'dark'} />}
       {children}
     </View>
   );

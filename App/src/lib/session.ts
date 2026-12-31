@@ -50,13 +50,17 @@ function leave() {
 }
 whenSignedOut(leave);
 
+let changes = 0;
 export async function refreshMe() {
-  if (now.token) keepMe(await app<Me>('GET', '/me'));
+  if (!now.token) return;
+  const before = changes, me = await app<Me>('GET', '/me');
+  if (before === changes && now.token) keepMe(me);            // what was changed in the meantime is newer
 }
 
 /** Shows the change at once, and takes it back when the server says no. */
 export async function changeMe(patch: { name?: string; business?: string; phone?: string; settings?: Partial<Settings> }) {
   const before = now.me;
+  changes += 1;
   if (before) set({ me: { ...before, ...patch, settings: { ...before.settings, ...patch.settings } } });
   try { keepMe(await app<Me>('PATCH', '/me', patch)); } catch (e) { set({ me: before }); throw e; }
 }

@@ -229,7 +229,7 @@ function Recording({ c, path }: { c: CallSummary; path: string }) {
   if (!c.recording && !gone) return null;
   const drop = async () => {
     setBusy(true); setWrong('');
-    try { await app('DELETE', path + '/recording'); setGone(true); learn(path, { ...c, recording: false }); stale('/me'); } catch (e) { setWrong(problem(e)); } finally { setBusy(false); }
+    try { await app('DELETE', path + '/recording'); setGone(true); learn(path, { ...c, recording: false }); } catch (e) { setWrong(problem(e)); } finally { setBusy(false); }
   };
   return (
     <Col g={8}>

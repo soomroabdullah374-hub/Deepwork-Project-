@@ -1,8 +1,9 @@
-import { useEffect, useRef, type ReactNode } from 'react';
-import { BackHandler, Pressable, View } from 'react-native';
+import { use, useEffect, useRef, type ReactNode } from 'react';
+import { BackHandler, KeyboardAvoidingView, Pressable } from 'react-native';
 import { A } from './box';
+import { Above } from './keyboard';
 import { EASE, fade, rise, run } from './motion';
-import { useEdges } from './screen';
+import { Scroll, useEdges } from './screen';
 import { CREAM } from './theme';
 
 const UP = { from: { transform: [{ translateY: '100%' }] }, to: { transform: [{ translateY: '0%' }] } }, IN = rise(40);
@@ -16,15 +17,17 @@ export function Sheet({ label, close, bare = false, children }: { label: string;
     return () => back.remove();
   }, []);
   return (
-    <A style={[{ position: 'absolute', inset: 0, justifyContent: 'flex-end', backgroundColor: 'rgba(20,20,19,0.45)' }, run(fade, 250)]}>
+    <A style={[{ position: 'absolute', inset: 0, backgroundColor: 'rgba(20,20,19,0.45)' }, run(fade, 250)]}>
       <Pressable aria-label="Close" onPress={close} style={{ position: 'absolute', inset: 0 }} />
-      {bare ? (
-        <A role="dialog" aria-modal aria-label={label} style={[{ maxHeight: '92%', borderTopLeftRadius: 28, borderTopRightRadius: 28, overflow: 'hidden', backgroundColor: CREAM }, run(IN, 400, { ease: EASE })]}>{children}</A>
-      ) : (
-        <A role="dialog" aria-modal aria-label={label} style={[{ paddingTop: 22, paddingHorizontal: 18, paddingBottom: edges.bottom, borderTopLeftRadius: 26, borderTopRightRadius: 26, backgroundColor: CREAM }, run(UP, 400, { ease: EASE })]}>
-          <View style={{ gap: 12 }}>{children}</View>
-        </A>
-      )}
+      <KeyboardAvoidingView behavior="padding" pointerEvents="box-none" keyboardVerticalOffset={use(Above)} style={{ flex: 1, justifyContent: 'flex-end' }}>
+        {bare ? (
+          <A role="dialog" aria-modal aria-label={label} style={[{ maxHeight: '92%', borderTopLeftRadius: 28, borderTopRightRadius: 28, overflow: 'hidden', backgroundColor: CREAM }, run(IN, 400, { ease: EASE })]}>{children}</A>
+        ) : (
+          <A role="dialog" aria-modal aria-label={label} style={[{ maxHeight: '92%', borderTopLeftRadius: 26, borderTopRightRadius: 26, overflow: 'hidden', backgroundColor: CREAM }, run(UP, 400, { ease: EASE })]}>
+            <Scroll fit fields bounces={false} contentContainerStyle={{ gap: 12, paddingTop: 22, paddingHorizontal: 18, paddingBottom: edges.bottom }}>{children}</Scroll>
+          </A>
+        )}
+      </KeyboardAvoidingView>
     </A>
   );
 }

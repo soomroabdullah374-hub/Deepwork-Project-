@@ -82,10 +82,13 @@ def export(user: dict) -> dict:
                             WHERE s.user_id = %s ORDER BY m.id""", (uid,)).fetchall()
         phones = c.execute("SELECT device, created_at, last_used_at FROM app_sessions WHERE user_id = %s ORDER BY created_at", (uid,)).fetchall()
     said = {"a": "Fin", "u": "You", "p": "The team"}
+    s = settings_of(user)
     return {
         "made_on": now(),
         "account": {"name": user["name"], "email": user["email"], "business": user["business"], "phone": user["phone"],
-                    "signed_in_with_google": bool(user["google_sub"]), "settings": settings_of(user), "since": user["created_at"]},
+                    "sign_in": "With Google" if user["google_sub"] else "With a code by email", "since": user["created_at"]},
+        "settings": {"language": "Urdu" if s["lang"] == "ur" else "English", "how_fast_fin_speaks": ("Slower", "Normal", "Faster")[s["speed"]], "captions_in_calls": s["captions"],
+                     "keep_call_recordings": s["recordings"], "order_updates": s["updates"], "offers_and_news": s["news"]},
         "orders": [{"number": r["number"], "status": r["status"], "placed": r["created_at"], "due": r["due_date"], "came_through": r["source"],
                     "services": [{"name": i["name"], "price": orders.money(i["price_cents"])} for i in items[r["id"]]],
                     "what_you_told_us": r["brief"] or {}, "history": notes[r["id"]]} for r in rows],
