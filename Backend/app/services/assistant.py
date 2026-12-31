@@ -1,7 +1,7 @@
 """Fin on the website: answers questions from the price list and the knowledge base.
 
-With ANTHROPIC_API_KEY set, replies come from Claude. Without it (or if the API is unreachable),
-Fin falls back to the rule-based answers from the design, so the chat always works.
+Replies come from Claude (ANTHROPIC_API_KEY) or Grok (XAI_API_KEY); one of the two is enough. Without either, or when
+they can't be reached, Fin falls back to the rule-based answers from the design, so the chat always works.
 """
 import json
 import logging
@@ -13,7 +13,7 @@ import anthropic
 from .. import db
 from ..config import get_settings
 from ..timefmt import now, local, WEEKDAYS, MONTHS
-from . import knowledge, settings_store
+from . import knowledge, llm, settings_store
 from .cards import CARDS
 
 log = logging.getLogger("deepwork.assistant")
@@ -21,14 +21,9 @@ log = logging.getLogger("deepwork.assistant")
 SOURCES = ["Price list", "Services FAQ", "Payment policy", "Company profile", "Website FAQs", "none"]
 ACTIONS = ["none", "person", "callback", "track", "start"]
 
-_client: anthropic.AsyncAnthropic | None = None
-
 
 def client() -> anthropic.AsyncAnthropic:
-    global _client
-    if _client is None:
-        _client = anthropic.AsyncAnthropic(api_key=get_settings().anthropic_api_key, max_retries=2, timeout=45)
-    return _client
+    return llm.claude()
 
 
 # ---------------------------------------------------------------- catalogue + cards
@@ -187,7 +182,7 @@ def rules_answer(q: str) -> dict:
     return {"text": "I'm not sure about that one. I can give prices and timings, track an order, or pass you to a person who can help.", "chips": ["Talk to a person", "See all prices"], "unknown": True}
 
 
-# ---------------------------------------------------------------- Claude
+# ---------------------------------------------------------------- answers from an AI
 
 INSTRUCTIONS = """You are Fin, the automated assistant on the website of DeepWork, a small studio in Karachi, Pakistan, that builds software, AI tools and data dashboards, edits video, animates and designs brands.
 
@@ -261,14 +256,24 @@ def _clock() -> str:
     return f"{WEEKDAYS[t.weekday()]} {t.day} {MONTHS[t.month - 1]}, {t:%H:%M} Pakistan time"
 
 
-async def _claude(history: list[dict], question: str, about_them: str | None = None) -> dict | None:
-    """`about_them`: for a customer in the phone app, what the studio knows about them and their orders."""
+async def _model(history: list[dict], question: str, about_them: str | None = None) -> dict | None:
+    """An answer from Claude, or from Grok when Claude has no key or can't be reached. None when there is neither: the
+    rule-based answers step in. `about_them`: for a customer in the phone app, what the studio knows about them and their orders."""
     s = get_settings()
     services = catalogue()
-    docs = knowledge.live_docs()
-    messages = [{"role": m["role"], "content": m["content"]} for m in history]
+    system = _system(services, knowledge.live_docs(), INSTRUCTIONS if about_them is None else APP_INSTRUCTIONS)
     known = f"\n<from_the_studio>\n{about_them}\n</from_the_studio>" if about_them is not None else ""
-    messages.append({"role": "user", "content": f"(Studio clock: {_clock()}){known}\n{question}"})
+    asked = f"(Studio clock: {_clock()}){known}\n{question}"
+    schema = _schema([x["code"] for x in services])
+    for key, ask in ((s.anthropic_api_key, _claude), (s.xai_api_key, _grok)):
+        data = await ask(system, history, asked, schema) if key else None
+        if data:
+            return _answer(data, services)
+    return None
+
+
+async def _claude(system: str, history: list[dict], asked: str, schema: dict) -> dict | None:
+    s = get_settings()
     extra = {}
     if s.anthropic_fallbacks:
         extra = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
@@ -276,36 +281,50 @@ async def _claude(history: list[dict], question: str, about_them: str | None = N
         resp = await client().beta.messages.create(
             model=s.anthropic_model,
             max_tokens=16000,
-            system=_system(services, docs, INSTRUCTIONS if about_them is None else APP_INSTRUCTIONS),
-            messages=messages,
+            system=system,
+            messages=[*({"role": m["role"], "content": m["content"]} for m in history), {"role": "user", "content": asked}],
             cache_control={"type": "ephemeral"},
-            output_config={"effort": s.anthropic_effort, "format": {"type": "json_schema", "schema": _schema([x["code"] for x in services])}},
+            output_config={"effort": s.anthropic_effort, "format": {"type": "json_schema", "schema": schema}},
             **extra,
         )
     except anthropic.AuthenticationError:
-        log.error("Claude rejected the API key; using the rule-based answers")
+        log.error("Claude rejected the API key")
         return None
     except (anthropic.BadRequestError, anthropic.PermissionDeniedError, anthropic.NotFoundError) as e:
         log.error("Claude request failed (%s): %s", e.status_code, e.message)
         return None
     except anthropic.RateLimitError:
-        log.warning("Claude rate limit; using the rule-based answers")
+        log.warning("Claude rate limit")
         return None
     except anthropic.APIStatusError as e:
-        log.warning("Claude error %s; using the rule-based answers", e.status_code)
+        log.warning("Claude error %s", e.status_code)
         return None
     except anthropic.APIConnectionError:
-        log.warning("Could not reach Claude; using the rule-based answers")
+        log.warning("Could not reach Claude")
         return None
-
     if resp.stop_reason == "refusal":
-        return {"text": "I can't help with that here, but a person from the team can. Would you like me to connect you?", "person": True, "chips": ["Talk to a person"]}
+        return {"refused": True}
     text = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text").strip()
     try:
         data = json.loads(text)
     except ValueError:
-        return {"text": text or "Sorry, I lost my train of thought. Could you ask that again?", "chips": ["Talk to a person"]}
+        data = None
+    return data if isinstance(data, dict) else {"reply": text or "Sorry, I lost my train of thought. Could you ask that again?", "suggestions": ["Talk to a person"]}
 
+
+async def _grok(system: str, history: list[dict], asked: str, schema: dict) -> dict | None:
+    messages = [{"role": m["role"], "text": m["content"]} for m in history] + [{"role": "user", "text": asked}]
+    try:
+        return await llm.grok_json(system, messages, "answer", schema)
+    except llm.LLMError as e:
+        log.warning("%s", e)
+        return None
+
+
+def _answer(data: dict, services: list[dict]) -> dict:
+    """What the model wrote, as the chat shows it."""
+    if data.get("refused"):
+        return {"text": "I can't help with that here, but a person from the team can. Would you like me to connect you?", "person": True, "chips": ["Talk to a person"]}
     out: dict = {"text": data.get("reply", "").strip() or "Could you say that another way?"}
     code = data.get("service_code", "none")
     if code != "none":
@@ -363,9 +382,9 @@ async def reply(question: str, session_id: str | None, page: str = "") -> dict:
     sid = _session(session_id, page)
     answer = None
     source = "rules"
-    if get_settings().llm_enabled:
+    if get_settings().ai_enabled:
         hist = _history(sid)
-        answer = await _claude(hist, question)
+        answer = await _model(hist, question)
         source = "model" if answer else "rules"
         if answer is not None:
             before = next((m["content"] for m in reversed(hist) if m["role"] == "user"), "")
@@ -391,7 +410,7 @@ def rate(message_id: int, session_id: str, value: int) -> bool:
 async def preview(question: str) -> dict:
     """Answer a test question from the dashboard without saving it as a chat."""
     question = question.strip()[:500]
-    answer = await _claude([], question) if get_settings().llm_enabled else None
+    answer = await _model([], question) if get_settings().ai_enabled else None
     if answer is None:
         # any passage at all: the screen applies the threshold itself, so moving the slider shows its effect
         answer = rules_or_kb(question, threshold=0.0)

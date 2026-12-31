@@ -56,7 +56,7 @@ def callable_number(raw: str) -> str:
 
 def lines_in_use(c: Connection) -> int:
     """Calls Fin is on, and call backs that are ringing."""
-    live = c.execute("SELECT count(*) AS n FROM calls WHERE status = 'live'").fetchone()["n"]
+    live = c.execute("SELECT count(*) AS n FROM calls WHERE status = 'live' AND NOT analysis ? 'team_call'").fetchone()["n"]
     ringing = c.execute("SELECT count(*) AS n FROM busy_callbacks WHERE status = 'calling'").fetchone()["n"]
     return live + ringing
 

@@ -34,6 +34,21 @@ class Settings(BaseSettings):
     anthropic_effort: str = "low"           # chat replies should be quick
     anthropic_fallbacks: bool = True        # server-side fallback model when a request is declined
 
+    # Calls with Fin inside the phone app: AssemblyAI hears the caller, Grok writes Fin's replies (Claude does when there
+    # is no Grok key) and ElevenLabs speaks them. All three are needed before the app can call Fin.
+    assemblyai_api_key: str = ""
+    xai_api_key: str = ""
+    elevenlabs_api_key: str = ""
+    assemblyai_model: str = "assemblyai-stt-3-7-realtime-agent"   # understands English and Urdu, also mixed
+    xai_model: str = "grok-4.3"
+    xai_reasoning: str = "none"             # how long Grok thinks first; "" for models that don't take the setting
+    app_voice_model: str = "eleven_flash_v2_5"           # quick, and it can speak slower or faster; has no Urdu
+    app_voice_model_urdu: str = "eleven_v4_turbo"        # speaks Urdu; has no speed setting
+    app_voice_urdu: str = ""                # a voice id for Urdu; empty: the same voice as in English
+    assemblyai_url: str = "wss://streaming.assemblyai.com"
+    xai_url: str = "https://api.x.ai/v1"
+    elevenlabs_url: str = "https://api.elevenlabs.io/v1"
+
     # Email. The dashboard connects a Gmail account (Settings > Email sending). A Resend key is the other way to send;
     # with neither, emails are saved as "Queued" and go out once one of them is set up.
     resend_api_key: str = ""
@@ -89,7 +104,17 @@ class Settings(BaseSettings):
 
     @property
     def llm_enabled(self) -> bool:
+        """Claude is set up: it answers calls on the phone line."""
         return bool(self.anthropic_api_key)
+
+    @property
+    def ai_enabled(self) -> bool:
+        """Grok or Claude is set up: either can answer typed chat, talk in the app and write up calls."""
+        return bool(self.anthropic_api_key or self.xai_api_key)
+
+    @property
+    def app_calls_enabled(self) -> bool:
+        return bool(self.assemblyai_api_key and self.elevenlabs_api_key and self.ai_enabled)
 
     @property
     def google_enabled(self) -> bool:

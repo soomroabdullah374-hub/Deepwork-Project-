@@ -7,7 +7,7 @@ from psycopg import Connection
 from .. import db
 from ..config import get_settings
 from . import settings_store
-from ..timefmt import day_month, day_month_year, hhmm, day_offset, now, today_local
+from ..timefmt import day_month, day_month_year, hhmm, day_offset, today_local
 
 STATUSES = ["New", "Needs review", "Confirmed", "In progress", "In review", "Delivered", "Cancelled"]
 # Stage on the tracking page: 0 received, 1 confirmed, 2 being made, 3 ready for review, 4 delivered

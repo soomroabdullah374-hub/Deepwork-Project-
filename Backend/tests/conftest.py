@@ -13,7 +13,7 @@ if TEST_DB:
     os.environ["DATABASE_URL"] = TEST_DB
 os.environ.setdefault("SECRET_KEY", "test-secret-key-that-is-long-enough-0123456789")
 for k in ("ANTHROPIC_API_KEY", "RESEND_API_KEY", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "OWNER_PHONE", "TWILIO_PHONE_NUMBER",
-          "APP_STORE_URL", "PLAY_STORE_URL", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "EXPO_ACCESS_TOKEN"):
+          "ASSEMBLYAI_API_KEY", "XAI_API_KEY", "ELEVENLABS_API_KEY", "APP_STORE_URL", "PLAY_STORE_URL", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "EXPO_ACCESS_TOKEN"):
     os.environ[k] = ""
 os.environ["ADMIN_EMAIL"] = "owner@test.example"
 os.environ["ADMIN_PASSWORD"] = "owner-pass-123"

@@ -338,7 +338,7 @@ def test_model_answers_without_a_matching_passage_are_handed_over(client, settin
 
     async def fake(history, question):
         return {"text": "Yes, we build Flutter apps.", "src": "Services FAQ", "chips": []}
-    monkeypatch.setattr(assistant, "_claude", fake)
+    monkeypatch.setattr(assistant, "_model", fake)
     r = client.post("/api/public/assistant", json={"message": "Do you build Flutter apps?"}).json()
     assert r["text"] == assistant.HANDOVER
     r = client.post("/api/public/assistant", json={"message": "Do you do revisions?"}).json()

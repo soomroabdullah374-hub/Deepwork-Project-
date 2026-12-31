@@ -5,6 +5,7 @@ import re
 from datetime import timedelta
 from typing import Literal
 
+from anyio import from_thread
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, EmailStr, Field, field_validator
@@ -13,9 +14,9 @@ from .. import db
 from ..config import get_settings
 from ..deps import current_user, no_viewers, owner_only
 from ..security import make_invite_token
-from ..services import agent_setup, app_chat, app_orders, assistant, docs_import, knowledge, orders, phone, push, settings_store
+from ..services import agent_setup, app_chat, app_live, app_orders, assistant, docs_import, knowledge, orders, phone, push, settings_store
 from ..services import email as mail
-from ..timefmt import day_month, hhmm, now
+from ..timefmt import hhmm, now
 
 router = APIRouter(prefix="/api", tags=["dashboard actions"], dependencies=[Depends(no_viewers)])
 
@@ -168,6 +169,18 @@ def _ring_and_connect(customer_phone: str, name: str) -> bool:
     return phone.place_call(s.owner_phone, twiml) is not None
 
 
+def _ring_in_app(app_user: int, user: dict, reason: tuple[str, str]) -> dict | None:
+    """Call a customer in the phone app: their phone rings, and the browser this came from joins the call with a ticket
+    (routers/app_call.py). "on": they are talking to Fin right now, so there is nothing to ring. "rings": their phone can
+    show the call when the app is closed. None when the account is gone."""
+    who = db.one_row("SELECT * FROM app_users WHERE id = %s", (app_user,))
+    if not who:
+        return None
+    with db.tx() as c:
+        rings = push.reachable(c, app_user)
+    return from_thread.run(app_live.reach, who, user["name"], reason) | {"rings": rings}
+
+
 @router.post("/escalations/{ref}/take")
 def take_escalation(ref: str, call: bool = True, user: dict = Depends(current_user)):
     with db.tx() as c:
@@ -179,8 +192,10 @@ def take_escalation(ref: str, call: bool = True, user: dict = Depends(current_us
         if e["status"] != "taken":
             c.execute("UPDATE escalations SET status = 'taken' WHERE id = %s", (e["id"],))
             _timeline(c, e["id"], [f"Taken by {user['name']}", "Calling the customer back", hhmm(now()), ICON_PHONE])
-    ringing = _ring_and_connect(e["phone"], e["customer_name"]) if call else False
-    return {"ok": True, "ringing": ringing}
+    app_id = (e["data"] or {}).get("app_user")
+    app = _ring_in_app(app_id, user, ("escalation", ref)) if call and app_id else None
+    ringing = _ring_and_connect(e["phone"], e["customer_name"]) if call and not app else False
+    return {"ok": True, "ringing": ringing, "app": app}
 
 
 @router.post("/escalations/{ref}/release")
@@ -321,11 +336,17 @@ def inbox_voicemail(mid: str, user: dict = Depends(current_user)):
 
 @router.post("/inbox/{mid}/call")
 def inbox_call(mid: str, user: dict = Depends(current_user)):
-    """Ring the signed-in owner's phone and connect them to the person who asked for a call back."""
-    m = db.one_row("SELECT name, phone FROM inbox_messages WHERE id = %s", (num_id(mid, "m"),))
+    """Call the person who asked for a call back: in the app when that is where they want it (or wrote from), otherwise by
+    ringing the signed-in owner's phone and connecting them."""
+    m = db.one_row("SELECT id, name, phone, data FROM inbox_messages WHERE id = %s", (num_id(mid, "m"),))
     if not m:
         _404("Message")
-    return {"ringing": _ring_and_connect(m["phone"] or "", m["name"]), "phone": m["phone"] or ""}
+    d = m["data"] or {}
+    if d.get("app_user") and d.get("way") != "phone":
+        app = _ring_in_app(d["app_user"], user, ("inbox", str(m["id"])))
+        if app:
+            return {"ringing": False, "phone": m["phone"] or "", "app": app}
+    return {"ringing": _ring_and_connect(m["phone"] or "", m["name"]), "phone": m["phone"] or "", "app": None}
 
 
 # ---------------------------------------------------------------- knowledge
@@ -786,24 +807,32 @@ def call_recording(ref: str, user: dict = Depends(current_user)):
     if not c:
         _404("Call")
     rec = c["rec"] or {}
-    if not rec.get("url"):
+    kept = db.one_row("SELECT mp3 FROM call_audio WHERE call_ref = %s", (ref,)) if rec.get("app") else None     # a call in the phone app
+    if kept:
+        audio = bytes(kept["mp3"])
+    elif rec.get("url"):
+        audio = phone.fetch_recording(rec["url"])
+        if audio is None:
+            raise HTTPException(502, "The recording could not be loaded from the phone provider. Try again.")
+    else:
         raise HTTPException(404, "There is no recording of this call.")
-    audio = phone.fetch_recording(rec["url"])
-    if audio is None:
-        raise HTTPException(502, "The recording could not be loaded from the phone provider. Try again.")
     return Response(content=audio, media_type="audio/mpeg", headers={"Cache-Control": "private, no-store"})
 
 
 @router.post("/calls/{ref}/call-back")
 def call_back(ref: str, user: dict = Depends(current_user)):
-    """Ring the signed-in owner's phone and connect them to the caller."""
-    c = db.one_row("SELECT caller_phone, caller_name FROM calls WHERE ref = %s", (ref,))
+    """Call the caller back: in the app when they called from it, otherwise by ringing the signed-in owner's phone and
+    connecting them."""
+    c = db.one_row("SELECT caller_phone, caller_name, user_id FROM calls WHERE ref = %s", (ref,))
     if not c:
         _404("Call")
+    app = _ring_in_app(c["user_id"], user, None) if c["user_id"] else None
+    if app:
+        return {"ringing": False, "phone": "", "app": app}
     number = c["caller_phone"] if len(re.sub(r"\D", "", c["caller_phone"] or "")) >= 8 else ""
     if not number:
         raise HTTPException(409, "This caller's number was hidden, so there is no number to call back.")
-    return {"ringing": _ring_and_connect(number, c["caller_name"] or "the caller"), "phone": number}
+    return {"ringing": _ring_and_connect(number, c["caller_name"] or "the caller"), "phone": number, "app": None}
 
 
 class NoteIn(BaseModel):
@@ -828,15 +857,20 @@ def whisper(ref: str, body: NoteIn, user: dict = Depends(current_user)):
     if not db.run("""UPDATE calls SET analysis = jsonb_set(analysis, '{whispers}', coalesce(analysis->'whispers', '[]'::jsonb) || %s)
                      WHERE ref = %s AND status = 'live'""", (db.jsonb([w]), ref)):
         raise HTTPException(409, "That call has ended.")
+    call = app_live.LIVE.get(ref)
+    if call:
+        from_thread.run_sync(call.whisper, w["t"])
     return {"ok": True}
 
 
 @router.post("/live/{ref}/take")
 def take_live_call(ref: str, user: dict = Depends(current_user)):
-    """Transfer a live call from Fin to the owner's phone."""
-    c = db.one_row("SELECT provider_sid, status FROM calls WHERE ref = %s", (ref,))
+    """Transfer a live phone call from Fin to the owner's phone. (Calls in the app are taken in the browser: app_call.py.)"""
+    c = db.one_row("SELECT provider_sid, status, channel FROM calls WHERE ref = %s", (ref,))
     if not c or c["status"] != "live":
         raise HTTPException(409, "That call has ended.")
+    if c["channel"] == "app":
+        raise HTTPException(409, "This call is in the app. Take it over from the Live calls screen.")
     s = get_settings()
     if not (s.phone_alerts_enabled and c["provider_sid"]):
         raise HTTPException(409, "Phone transfers need the Twilio settings and your phone number.")

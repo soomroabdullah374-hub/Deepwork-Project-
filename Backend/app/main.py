@@ -10,10 +10,10 @@ from fastapi.responses import JSONResponse
 
 from . import db
 from .config import get_settings
-from .routers import actions, app_api, auth, mail_setup, public, screens, voice, webhooks
+from .routers import actions, app_api, app_call, auth, mail_setup, public, screens, voice, webhooks
 from .security import hash_password
 from .services import email as mail
-from .services import app_auth, app_users, busy_line, callbacks, fin_voice, push, visits
+from .services import app_auth, app_live, app_users, busy_line, callbacks, fin_voice, llm, push, visits
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("deepwork")
@@ -33,8 +33,9 @@ def ensure_owner() -> None:
 
 async def email_worker() -> None:
     """Every 30 seconds: send queued emails (and at 7 pm the daily summary) and notifications, remind people whose call
-    back is near and ring back callers who found every line busy. Every 10 minutes: close calls whose connection dropped
-    and forget phones that no longer have the app. Daily: delete what is only kept for a while (website visits after 400
+    back is near and ring back callers who found every line busy. Every 2 minutes: close calls in the app that a stopped
+    server left behind. Every 10 minutes: close phone calls whose connection dropped and forget phones that no longer have
+    the app. Daily: delete what is only kept for a while (website visits after 400
     days, the sound of app calls after 30, old sign-in codes)."""
     n = 0
     while True:
@@ -44,6 +45,8 @@ async def email_worker() -> None:
             await asyncio.to_thread(mail.send_pending)
             await asyncio.to_thread(push.send_pending)
             await asyncio.to_thread(busy_line.dial_due)
+            if n % 4 == 0:
+                await asyncio.to_thread(app_live.close_lost)
             if n % 20 == 0:
                 await asyncio.to_thread(fin_voice.close_stale_calls)
                 await asyncio.to_thread(push.check_receipts)
@@ -68,10 +71,12 @@ async def lifespan(app: FastAPI):
     s = get_settings()
     if s.secret_key == "change-me" or len(s.secret_key) < 32:
         log.warning("SECRET_KEY is not set to a long random string. Set it before going live.")
-    log.info("Claude replies: %s · Email: %s · Phone: %s", "on" if s.llm_enabled else "off (rule-based answers)",
-             "on" if not missing and mail.enabled() else "off (emails are queued)", "on" if s.voice_enabled else "off")
+    log.info("Typed answers: %s · Calls in the app: %s · Phone line: %s · Email: %s",
+             {"claude": "Claude", "grok": "Grok"}.get(llm.for_chat(), "rule-based"), "on" if s.app_calls_enabled else "off",
+             "on" if s.voice_enabled else "off", "on" if not missing and mail.enabled() else "off (emails are queued)")
     yield
     task.cancel()
+    await app_live.shut_down()
     db.close_pool()
 
 
@@ -96,11 +101,13 @@ async def validation_error(request: Request, exc: RequestValidationError):
 def health():
     db.one_row("SELECT 1 AS ok")
     s = get_settings()
-    return {"ok": True, "llm": s.llm_enabled, "email": mail.enabled(), "voice": s.voice_enabled}
+    return {"ok": True, "llm": s.ai_enabled, "email": mail.enabled(), "voice": s.voice_enabled, "app_calls": s.app_calls_enabled}
 
 
 app.include_router(public.router)
 app.include_router(app_api.router)
+app.include_router(app_call.router)
+app.include_router(app_call.dashboard)
 app.include_router(auth.router)
 app.include_router(screens.router)
 app.include_router(actions.router)

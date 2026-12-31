@@ -38,9 +38,13 @@ def _own(c, user: dict, ref: str, lock: bool = False) -> dict:
     return r
 
 
+# somebody said something: a call that was hung up during the hello is nothing to look back at
+SAID = "EXISTS (SELECT 1 FROM jsonb_array_elements(transcript) t WHERE t->>1 IN ('u', 'p'))"
+
+
 def history(user: dict) -> list[dict]:
-    rows = db.all_rows("""SELECT ref, title, started_at, duration_sec, order_number, draft, outcome, analysis FROM calls
-                          WHERE user_id = %s AND status = 'ended' ORDER BY started_at DESC LIMIT 50""", (user["id"],))
+    rows = db.all_rows(f"""SELECT ref, title, started_at, duration_sec, order_number, draft, outcome, analysis FROM calls
+                           WHERE user_id = %s AND status = 'ended' AND {SAID} ORDER BY started_at DESC LIMIT 50""", (user["id"],))
     return [{"ref": r["ref"], "title": r["title"] or "Call with Fin", "at": r["started_at"], "secs": r["duration_sec"], "tag": _tag(r),
              "unsent": bool((r["draft"] or {}).get("items")) and not r["order_number"]} for r in rows]
 

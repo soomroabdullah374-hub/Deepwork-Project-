@@ -35,23 +35,41 @@ def langs(agent: dict) -> list[str]:
     return [x for x in (agent.get("langs") or ["English"]) if x in LANGS] or ["English"]
 
 
-def style_text(agent: dict) -> str:
-    """The lines of Fin's instructions that come from the Personality sliders and the languages."""
+def manner(agent: dict) -> str:
+    """The lines of Fin's instructions that come from the Personality sliders."""
     tf, td, ts = traits(agent)
+    return "\n".join(f"- {x}" for x in (DETAIL[td], TONE[tf], SELL[ts]))
+
+
+def style_text(agent: dict) -> str:
+    """The same with the languages the owner chose for the phone line."""
     ls = langs(agent)
     if len(ls) == 1:
         lang = f"Speak {ls[0]}."
     else:
         lang = (f"You can speak {', '.join(ls[:-1])} and {ls[-1]}. Reply in the language the caller uses if it is one of these; "
                 f"otherwise carry on in {ls[0]}.")
-    return "\n".join(f"- {x}" for x in (DETAIL[td], TONE[tf], SELL[ts], lang))
+    return f"{manner(agent)}\n- {lang}"
+
+
+def style_name(agent: dict) -> str:
+    return agent.get("voice") if agent.get("voice") in VOICES else "Warm"
+
+
+def _named_voice(agent: dict, s: Settings) -> str:
+    return agent.get("voice_id") or {"Warm": s.voice_warm, "Bright": s.voice_bright, "Calm": s.voice_calm}[style_name(agent)] or s.voice_name
+
+
+def voice_id(agent: dict, s: Settings) -> str:
+    """The ElevenLabs voice Fin speaks with in the app: the one chosen for the phone line, if that is an ElevenLabs voice too."""
+    named = _named_voice(agent, s) if s.voice_tts_provider.lower() == "elevenlabs" else ""
+    return (named or DEFAULT_ELEVENLABS_VOICE).split("-")[0]
 
 
 def voice_string(agent: dict, s: Settings) -> str:
     """The voice attribute for <ConversationRelay>. With ElevenLabs the chosen style and speaking speed travel in the
     voice string: [voice id]-[model]-[speed]_[stability]_[similarity]. Other providers take a voice name only."""
-    style = agent.get("voice") if agent.get("voice") in VOICES else "Warm"
-    named = agent.get("voice_id") or {"Warm": s.voice_warm, "Bright": s.voice_bright, "Calm": s.voice_calm}.get(style) or s.voice_name
+    named = _named_voice(agent, s)
     if s.voice_tts_provider.lower() != "elevenlabs":
         return named
     parts = (named or DEFAULT_ELEVENLABS_VOICE).split("-")
@@ -60,7 +78,7 @@ def voice_string(agent: dict, s: Settings) -> str:
     speed = min(1.2, max(0.7, float(agent.get("speed") or 100) / 100))
     if model.startswith(("v3", "v4")):
         speed = 1.0  # these models have no speed control: any other value is rejected
-    stability, similarity = STYLE[style]
+    stability, similarity = STYLE[style_name(agent)]
     return f"{vid}{'-' + model if model else ''}-{speed:.2f}_{stability:.2f}_{similarity:.2f}"
 
 
@@ -68,13 +86,15 @@ def line_status() -> tuple[str, str]:
     """What the Agent screen says next to Fin, and the colour of the dot: ok, warn or off."""
     from .fin_voice import is_paused
     s = get_settings()
-    if not s.voice_enabled or not s.twilio_phone_number:
-        return "Not on a phone line yet: add the Twilio details", "off"
+    line = s.voice_enabled and bool(s.twilio_phone_number)
+    if not (line or s.app_calls_enabled):
+        return "Not taking calls yet: add the AssemblyAI, Grok and ElevenLabs keys", "off"
+    instead = ("calls go to your phone" if s.owner_phone else "callers leave a voicemail") if line else "callers in the app can type or book a call back"
     if is_paused():
-        return "Paused: " + ("calls go to your phone" if s.owner_phone else "callers leave a voicemail"), "warn"
-    if not s.llm_enabled:
-        return "No AI key yet: " + ("calls go to your phone" if s.owner_phone else "callers leave a voicemail"), "warn"
-    return "Answering calls now", "ok"
+        return f"Paused: {instead}", "warn"
+    if line and not s.llm_enabled and not s.app_calls_enabled:
+        return f"No AI key yet: {instead}", "warn"
+    return "Answering calls now" if s.app_calls_enabled else "Answering the phone line, not the app yet", "ok"
 
 
 def when_long(at: str) -> str:

@@ -268,7 +268,7 @@ def test_call_back_rings_the_owner(client, settings, auth, monkeypatch):
     monkeypatch.setattr(actions, "_ring_and_connect", lambda number, name: rang.append((number, name)) or True)
     call = new_call("CA_cb", phone="+92 302 555 4696")
     r = client.post(f"/api/calls/{call['ref']}/call-back", headers=auth)
-    assert r.status_code == 200 and r.json() == {"ringing": True, "phone": "+92 302 555 4696"}
+    assert r.status_code == 200 and r.json() == {"ringing": True, "phone": "+92 302 555 4696", "app": None}
     assert rang == [("+92 302 555 4696", "the caller")]
     hidden = new_call("CA_cb_hidden", phone="Unknown")
     assert client.post(f"/api/calls/{hidden['ref']}/call-back", headers=auth).status_code == 409

@@ -50,3 +50,15 @@ def make_invite_token(email: str, role: str, days: int = 7) -> str:
 def read_invite_token(token: str) -> dict | None:
     claims = read_token(token)
     return claims if claims and claims.get("purpose") == "invite" else None
+
+
+def make_call_ticket(ref: str, name: str, talk: bool, seconds: int = 30) -> str:
+    """Lets one browser at the dashboard follow one live call, or talk in it."""
+    issued = now()
+    payload = {"purpose": "call", "ref": ref, "name": name, "talk": talk, "iat": issued, "exp": issued + timedelta(seconds=seconds)}
+    return jwt.encode(payload, get_settings().secret_key, algorithm=ALGO)
+
+
+def read_call_ticket(token: str) -> dict | None:
+    claims = read_token(token)
+    return claims if claims and claims.get("purpose") == "call" else None

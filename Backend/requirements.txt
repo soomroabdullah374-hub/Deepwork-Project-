@@ -14,3 +14,5 @@ httpx==0.29.0
 pypdf==7.3.1
 python-multipart==0.0.34
 tzdata==2026.6
+lameenc==1.9.0
+audioop-lts==0.3.1

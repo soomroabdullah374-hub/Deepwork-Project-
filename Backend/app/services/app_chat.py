@@ -261,9 +261,9 @@ async def reply(user: dict, text: str) -> dict:
     sid = await run_in_threadpool(_session, user)
     a = await run_in_threadpool(_fixed, user, q)
     source = "rules"
-    if a is None and get_settings().llm_enabled:
+    if a is None and get_settings().ai_enabled:
         hist = await run_in_threadpool(_for_model, sid)
-        out = await assistant._claude(hist, q, await run_in_threadpool(_about, user))
+        out = await assistant._model(hist, q, await run_in_threadpool(_about, user))
         if out is not None:
             source = "model"
             before = next((m["content"] for m in reversed(hist) if m["role"] == "user"), "")

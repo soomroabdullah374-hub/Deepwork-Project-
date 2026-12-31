@@ -6,7 +6,7 @@ from datetime import date, timedelta
 from .. import db
 from ..timefmt import now, today_local
 from . import email as mail
-from . import orders, push, settings_store
+from . import fin_voice, orders, push, settings_store
 
 # The app's five steps: 0 order confirmed, 1 kick-off call, 2 in progress, 3 your review, 4 delivered; 5 means done.
 STEP = orders.STAGE | {"Delivered": 5}
@@ -248,6 +248,7 @@ def _recent(c, user: dict) -> list[dict]:
     """"Recent with Fin": the last calls, booked call backs and the last thing asked in the chat, newest first."""
     out = []
     for r in c.execute("""SELECT ref, title, started_at, duration_sec FROM calls WHERE user_id = %s AND status = 'ended'
+                          AND EXISTS (SELECT 1 FROM jsonb_array_elements(transcript) t WHERE t->>1 IN ('u', 'p'))
                           ORDER BY started_at DESC LIMIT 3""", (user["id"],)):
         out.append({"kind": "call", "ref": r["ref"], "title": r["title"] or "Call with Fin", "at": r["started_at"], "secs": r["duration_sec"]})
     for r in c.execute("""SELECT id, topic, slot_at, created_at FROM callbacks WHERE user_id = %s AND status = 'booked' AND slot_at > now()
@@ -276,4 +277,4 @@ def home(user: dict) -> dict:
     with db.tx() as c:
         recent, reply = _recent(c, user), reply_seconds(c)
     return {"name": user["name"], "new": out["new"], "order": active[0] if active else None, "active": len(active), "recent": recent,
-            "fin": {"reply": reply}, "at": now()}
+            "fin": {"reply": reply, "on": fin_voice.answering()}, "at": now()}

@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from .. import db
 from ..config import get_settings
 from ..deps import current_user
-from ..services import agent_setup, insights, knowledge, mail_account, settings_store, visits
+from ..services import agent_setup, app_live, insights, knowledge, mail_account, settings_store, visits
 from ..services import email as mail
 from ..services.orders import money
 from ..timefmt import (MONTHS, ago_label, tz, day_month, day_offset, days_ago_list, hhmm, hours_since, local, local_midnight,
@@ -50,10 +50,11 @@ def nav_data(user: dict) -> dict:
             (SELECT count(*) FROM inbox_messages WHERE status = 'open') AS inbox""").fetchone()
         top = top_data(c, user, r)
         p = c.execute("""SELECT (SELECT count(*) FROM calls WHERE started_at > now() - interval '14 days') AS calls,
-                                (SELECT count(*) FROM orders WHERE source = 'Phone' AND status <> 'Cancelled'
+                                (SELECT count(*) FROM orders WHERE call_ref IS NOT NULL AND status <> 'Cancelled'
                                    AND created_at > now() - interval '14 days') AS phone""").fetchone()
         month0 = local_midnight(today_local().replace(day=1))
         used = c.execute("SELECT coalesce(sum(duration_sec), 0) AS s FROM calls WHERE started_at >= %s", (month0,)).fetchone()["s"]
+    s = get_settings()
     agent = settings_store.get("agent")
     biz = settings_store.get("business")
     paused_until = agent.get("paused_until")
@@ -70,14 +71,14 @@ def nav_data(user: dict) -> dict:
     limit = int(biz.get("minutes_limit") or 1000)
     fin = {"paused": paused, "until": paused_until if paused else None, "forever": bool(paused and paused_until.startswith("9999")),
            "version": agent.get("version", 1), "live": r["live"],
-           "line": bool(get_settings().voice_enabled and get_settings().twilio_phone_number)}  # set up to take real calls
+           "line": s.app_calls_enabled or bool(s.voice_enabled and s.twilio_phone_number)}  # set up to take real calls
     minutes = {"used": used_min, "limit": limit, "alert": int(biz.get("minutes_alert") or round(limit * 0.8)),
                "renews": f"{nxt.day} {MONTHS[nxt.month - 1]}", "renews_long": f"{nxt.day} {nxt.strftime('%B')}", "pace": pace}
     reply = top["stats"][3][1]
     # shown on the sign-in screen of this browser next time (kept in the browser, never sent to anyone)
     pulse = [str(p["calls"]), str(p["phone"]), reply]
     return {"user": {"name": user["name"], "role": user["role"], "email": user["email"], "ini": initials(user["name"])},
-            "counts": r, "top": top, "pulse": pulse, "fin": fin, "minutes": minutes, "clock": _clock()}
+            "counts": r, "top": top, "pulse": pulse, "fin": fin, "minutes": minutes, "clock": _clock(), "asking": app_live.waiting()}
 
 
 def _clock() -> dict:
@@ -385,7 +386,7 @@ def call_tuple(r: dict) -> list:
     return [hhmm(r["started_at"]), "Today" if day_offset(r["started_at"]) == 0 else day_month(r["started_at"]), who, r["duration_sec"],
             r["outcome"], r["order_number"] or "", r["esc_reason"] or "", r["title"] or "Call", list(r["sentiment"] or [0, 0]),
             list(r["topics"] or []), r["summary"] or "", r["ref"], day_offset(r["started_at"]), lines,
-            callable_, bool(rec.get("url")), r["escalation_ref"] or ""]
+            callable_, bool(rec.get("url") or rec.get("app")), r["escalation_ref"] or "", r["channel"] == "app"]
 
 
 CALL_SQL = """SELECT c.*, e.reason AS esc_reason FROM calls c LEFT JOIN escalations e ON e.ref = c.escalation_ref"""
@@ -604,7 +605,13 @@ def call_screen(ref: str | None = Query(default=None), user: dict = Depends(curr
         nxt = c.execute("SELECT ref FROM calls WHERE started_at < %s ORDER BY started_at DESC LIMIT 1", (r["started_at"],)).fetchone()
         # the caller's other calls and orders, matched on the last 10 digits of the number
         digits = re.sub(r"\D", "", r["caller_phone"] or "")[-10:]
-        if len(digits) == 10:
+        if r["user_id"]:    # signed in to the phone app: all their calls and orders, whatever the number
+            hist = c.execute("SELECT ref, started_at, duration_sec, outcome, title, order_number FROM calls WHERE user_id = %s ORDER BY started_at DESC",
+                             (r["user_id"],)).fetchall()
+            mine = c.execute("""SELECT o.number, o.business, o.status, coalesce(sum(i.price_cents), 0) AS v FROM orders o
+                                LEFT JOIN order_items i ON i.order_id = o.id WHERE o.user_id = %s
+                                GROUP BY o.id ORDER BY o.created_at DESC""", (r["user_id"],)).fetchall()
+        elif len(digits) == 10:
             hist = c.execute("""SELECT ref, started_at, duration_sec, outcome, title, order_number FROM calls
                                 WHERE right(regexp_replace(caller_phone, '\\D', '', 'g'), 10) = %s ORDER BY started_at DESC""",
                              (digits,)).fetchall()
@@ -637,28 +644,28 @@ def call_screen(ref: str | None = Query(default=None), user: dict = Depends(curr
         off = day_offset(h["started_at"])
         label = "Today" if off == 0 else "Yesterday" if off == 1 else day_month(h["started_at"])
         if h["order_number"]:
-            text = f" · ordered by phone, {money(order_value.get(h['order_number'], 0))}"
+            text = f" · ordered {'in the app' if r['user_id'] else 'by phone'}, {money(order_value.get(h['order_number'], 0))}"
         else:
             t = h["title"] or h["outcome"]
             text = f" · {t[:1].lower() + t[1:]}, {mmss(h['duration_sec'])}"
         history.append([label, text, h["ref"] == r["ref"]])
     caller = {"ini": _initials(name) if r["caller_name"] else "?", "name": name, "count": len(hist),
-              "sub": business or (r["caller_phone"] if len(digits) == 10 else "Number hidden"),
+              "sub": business or (r["caller_phone"] if len(digits) == 10 else "Called from the app" if r["user_id"] else "Number hidden"),
               "spent": money(spent), "first": (MONTHS[first_seen.month - 1] if first_seen.year == local(now()).year
                                                else f"{MONTHS[first_seen.month - 1]} {first_seen.year % 100:02d}"),
               "history": history}
 
     # how Fin did
-    checks = a.get("checks") or [[t, d, "00:00", True] for t, d in DEFAULT_CHECKS[:1]]
+    checks = a.get("checks") or ([] if r["user_id"] else [[t, d, "00:00", True] for t, d in DEFAULT_CHECKS[:1]])
     passed = sum(1 for k in checks if k[3])
-    score = a.get("score") or round(passed / len(checks) * 100)
+    score = a.get("score") or (round(passed / len(checks) * 100) if checks else None)
     conf = a.get("conf") or []
     agent = settings_store.get("agent")
     e1 = next((x.get("value") for x in agent.get("rules", []) if x.get("code") == "E1"), 0.6)
     clarity = a.get("clarity") or (round(sum(conf) / len(conf), 2) if conf else None)
     if clarity is None:
         quality = {"v": None, "title": "Clarity not measured",
-                   "text": f"The phone line does not report how clear the speech was. The E1 hand-over starts below {e1:.2f}."}
+                   "text": "How clear the speech was is not reported for this call." + ("" if r["user_id"] else f" The E1 hand-over starts below {e1:.2f}.")}
     else:
         quality = {"v": clarity, "title": "Speech was clear" if clarity >= e1 + 0.2 else "Speech was mostly clear" if clarity >= e1
                    else "Speech was hard to follow", "text": f"Average clarity {clarity:.2f}. The E1 hand-over starts below {e1:.2f}."}
@@ -691,7 +698,7 @@ def call_screen(ref: str | None = Query(default=None), user: dict = Depends(curr
                  "title": r["title"], "headline": f"{name if r['caller_name'] else 'A caller'} {HEADLINE.get(r['outcome'], 'called')}",
                  "summary": r["summary"], "topics": r["topics"], "order": order, "escalation": r["escalation_ref"], "status": r["status"],
                  "newer": prev["ref"] if prev else None, "older": nxt["ref"] if nxt else None, "pos": f"Call {pos} of {total}",
-                 "recording": bool(rec.get("url")), "tel": re.sub(r"[^\d+]", "", r["caller_phone"] or "") if len(digits) == 10 else ""},
+                 "recording": bool(rec.get("url") or rec.get("app")), "app": bool(r["user_id"]), "tel": re.sub(r"[^\d+]", "", r["caller_phone"] or "") if len(digits) == 10 else ""},
         "L": lines,
         "FACTS": r["facts"] or [],
         "pins": a.get("pins") or [],
@@ -723,7 +730,8 @@ def esc_tuple(r: dict) -> list:
     st = {"open": "open", "taken": "taken", "resolved": "closed"}[r["status"]]
     return [r["ref"], r["rule"], r["reason"], r["customer_name"], r["phone"], when_label(r["created_at"]), wait,
             d.get("short", r["reason"]), d.get("summary", ""), r["answered"], r["callback_promised"], d.get("order_label", "No order"),
-            d.get("quote", ""), st, d.get("sla_sec", 1800), d.get("timeline", []), d.get("suggestion", ""), r["resolution"] or ""]
+            d.get("quote", ""), st, d.get("sla_sec", 1800), d.get("timeline", []), d.get("suggestion", ""), r["resolution"] or "",
+            bool(d.get("app_user"))]    # can be called in the phone app
 
 
 @router.get("/escalations")
@@ -812,7 +820,8 @@ def inbox_screen(user: dict = Depends(current_user)):
                       "when": when_label(m["created_at"], with_time=False, plain_today=True), "body": m["body"], "facts": m["facts"] or [],
                       "replies": m["replies"] or [], "call": m["kind"] == "Call back", "done": m["status"] != "open",
                       "how": d.get("how") or "Handled", "voicemail": bool(d.get("recording")), "read": bool(d.get("read")),
-                      "email": m["email"] or "", "phone": m["phone"] or ""})
+                      "email": m["email"] or "", "phone": m["phone"] or "",
+                      "app": bool(d.get("app_user")), "ring": bool(d.get("app_user")) and d.get("way") != "phone"})  # answered, and called, in the app
             DUE[mid] = _inbox_due(m)
             CTX[mid] = _inbox_ctx(c, m)
     return {"M": M, "DUE": DUE, "CTX": CTX, "canText": can_text, "nav": nav_data(user)}
@@ -1427,19 +1436,25 @@ def live_screen(user: dict = Depends(current_user)):
     for i, r in enumerate(live):
         a = r["analysis"] or {}
         fields = {f[0]: f[1] for f in a.get("fields", []) if f}
-        script = [["Fin" if t[1] == "a" else "Caller", t[2]] for t in (r["transcript"] or []) if t[1] in ("a", "u") and t[2]]
+        team = str(a.get("joined_by") or a.get("team_call") or "Team").split(" ")[0]
+        script = [[{"a": "Fin", "u": "Caller", "p": team}[t[1]], t[2]] for t in (r["transcript"] or []) if t[1] in ("a", "u", "p") and t[2]]
         who = r["caller_name"] or r["caller_phone"]
+        asking = a.get("asking")
         calls.append({
             "id": r["ref"], "line": i + 1, "caller": who, "phone": r["caller_phone"],
             "ini": initials(r["caller_name"]) if r["caller_name"] else "?",
             "topic": fields.get("Service") or ((a.get("intents") or ["Talking to Fin"])[0]),
             "secs": int((now() - r["started_at"]).total_seconds()), "stage": int(a.get("stage", 0)),
-            "sub": (fields.get("Service") or ("Fin rang them back" if a.get("callback") == "busy" else "New caller"))
+            "sub": f"{team} rang them in the app" if a.get("team_call") else "asking for a person" if asking else
+                   (fields.get("Service") or ("Fin rang them back" if a.get("callback") == "busy" else "New caller"))
                    + " · " + STAGE_SUB[min(4, int(a.get("stage", 0)))],
             "script": script[-8:], "intents": a.get("intents", []),
             "fields": [[k, fields.get(k, "")] for k in ("Service", "Extras", "Name", "Phone", "Payment")],
             "total": a.get("total", "$0"), "mood": float(a.get("mood", 0)),
-            "whispers": [w.get("t", "") for w in a.get("whispers", [])][-2:], "taken": bool(a.get("taken_by")),
+            "whispers": [w.get("t", "") for w in a.get("whispers", [])][-2:], "taken": bool(a.get("taken_by")), "by": a.get("taken_by") or "",
+            # a call in the phone app: its sound can be followed, and it is taken over in the browser
+            "app": r["channel"] == "app", "here": r["ref"] in app_live.LIVE,
+            "asking": max(0, int((datetime.fromisoformat(asking["since"]) - now()).total_seconds()) + asking["secs"]) if asking else None,
             "hints": _live_hints(a, fields)})
     free = [f"Last call ended {hhmm(r['ended_at'])}" for r in last]
     typical = sorted(replies)[len(replies) // 2] if replies else 0

@@ -4,6 +4,7 @@ from collections import defaultdict, deque
 from threading import Lock
 
 from fastapi import Depends, HTTPException, Request, status
+from fastapi.requests import HTTPConnection
 
 from . import db
 from .security import read_session
@@ -50,7 +51,7 @@ def no_viewers(request: Request, user: dict = Depends(current_user)) -> None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Viewers can look around but not change anything. Ask the owner for Staff access.")
 
 
-def client_ip(request: Request) -> str:
+def client_ip(request: HTTPConnection) -> str:
     # X-Forwarded-For is only believed from a proxy uvicorn trusts (FORWARDED_ALLOW_IPS); uvicorn then puts the
     # visitor's address here. Reading the header directly would let anyone pick a new address for each request.
     return request.client.host if request.client else "unknown"
@@ -67,18 +68,23 @@ class RateLimiter:
         self.lock = Lock()
 
     def __call__(self, request: Request) -> None:
-        key = (request.headers.get("authorization") if self.by_session else None) or client_ip(request)
+        if not self.allow((request.headers.get("authorization") if self.by_session else None) or client_ip(request)):
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many requests. Please wait a minute and try again.")
+
+    def allow(self, key: str) -> bool:
+        """Count one more from this visitor. False when it is one too many."""
         t = time.monotonic()
         with self.lock:
             q = self.hits[key]
             while q and t - q[0] > self.window:
                 q.popleft()
             if len(q) >= self.limit:
-                raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many requests. Please wait a minute and try again.")
+                return False
             q.append(t)
             if len(self.hits) > 10_000:  # forget old visitors
                 for k in [k for k, v in self.hits.items() if not v or t - v[-1] > self.window][:5000]:
                     self.hits.pop(k, None)
+            return True
 
 
 forms_limit = RateLimiter(limit=8, window=60)
@@ -89,3 +95,5 @@ visit_limit = RateLimiter(limit=120, window=60)   # page views and the 30-second
 app_limit = RateLimiter(limit=120, window=60, by_session=True)       # the phone app: reading and small changes
 app_forms_limit = RateLimiter(limit=8, window=60, by_session=True)   # requests and bookings
 app_chat_limit = RateLimiter(limit=20, window=60, by_session=True)
+socket_limit = RateLimiter(limit=60, window=60)     # calls: sockets opened from one address, before we know who it is
+call_limit = RateLimiter(limit=12, window=60)       # and calls started or taken up again by one customer

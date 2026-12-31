@@ -10,9 +10,9 @@ from pydantic import BaseModel, EmailStr, Field, ValidationError
 from .. import db
 from ..config import get_settings
 from ..deps import chat_limit, forms_limit, lookup_limit, visit_limit
-from ..services import activity, app_link, assistant, callbacks, orders, settings_store, visits
+from ..services import activity, app_link, assistant, callbacks, fin_voice, orders, settings_store, visits
 from ..services import email as mail
-from ..timefmt import day_month, local, mmss, now, tz, WEEKDAYS, MONTHS
+from ..timefmt import local, mmss, now, tz, WEEKDAYS, MONTHS
 
 router = APIRouter(prefix="/api/public", tags=["website"])
 
@@ -212,33 +212,19 @@ def public_catalogue():
     return {"services": rows}
 
 
-def fin_answering() -> bool:
-    """Fin picks up calls: the phone line is set up and nobody has paused Fin from the dashboard."""
-    s = get_settings()
-    if not (s.voice_enabled and s.twilio_phone_number):
-        return False
-    until = settings_store.get("agent").get("paused_until")
-    if until:
-        try:
-            return datetime.fromisoformat(until) <= now()
-        except ValueError:
-            return True
-    return True
-
-
 @router.get("/site")
 def site_settings(response: Response):
     """Website texts the owner edits in the dashboard (headline, phone number, notice bar, which sections show) and,
     for the green line above the headline, how many callers are talking to Fin and whether Fin is answering at all.
     "owner" is the first name the forms promise a reply from ("Amina will call you")."""
     w = settings_store.get("website")
-    live = db.one_row("SELECT count(*) AS n FROM calls WHERE status = 'live'")["n"]
+    live = db.one_row("SELECT count(*) AS n FROM calls WHERE status = 'live' AND NOT analysis ? 'team_call'")["n"]
     response.headers["Cache-Control"] = "public, max-age=10"
     # Opening hours from the dashboard's Settings (Monday..Sunday: [open?, opens, closes]) in the studio's time zone,
     # so the footer, the About page and the contact page say when people reply.
     zone = get_settings().timezone
     return {k: w.get(k) for k in ("hl", "sub", "tg", "bannerText")} | {
-        "phone": settings_store.public_phone(w), "live_calls": live, "answering": fin_answering(), "owner": settings_store.owner_first_name(),
+        "phone": settings_store.public_phone(w), "live_calls": live, "answering": fin_voice.answering(), "owner": settings_store.owner_first_name(),
         "ownerName": settings_store.owner_name(), "email": get_settings().contact_email,
         "hours": settings_store.business_days(), "tz": zone, "tzLabel": now().astimezone(tz()).tzname() or zone,
         "services": site_services(), "app": app_link.stores()}
