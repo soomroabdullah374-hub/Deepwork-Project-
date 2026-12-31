@@ -1,0 +1,30 @@
+# dependencies
+node_modules/
+
+# Expo
+.expo/
+dist/
+expo-env.d.ts
+
+# native projects, made by `npx expo prebuild` or by the build service
+/ios/
+/android/
+
+# keys and accounts
+.env
+.env.local
+.env.*.local
+google-services.json
+GoogleService-Info.plist
+*.jks
+*.p8
+*.p12
+*.key
+*.pem
+*.mobileprovision
+
+# leftovers
+.metro-health-check*
+npm-debug.*
+*.tsbuildinfo
+.DS_Store

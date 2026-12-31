@@ -1,0 +1,21 @@
+/** What the API answers (Backend/app/routers/app_api.py). */
+export type Lang = 'en' | 'ur';
+export type Settings = { lang: Lang; speed: 0 | 1 | 2; captions: boolean; recordings: boolean; updates: boolean; news: boolean };
+export type Me = { name: string; email: string; business: string; phone: string; google: boolean; settings: Settings; recordings_kept: number };
+
+export type OrderStatus = string;
+export type Note = { text: string; by: string; at: string };
+export type Order = {
+  number: string; mine: boolean; name: string; code: string; area: string; items: { name: string; cents: number | null }[];
+  status: OrderStatus; /** 0 confirmed … 4 delivered, 5 finished */ step: number; at: (string | null)[]; due: string | null; review: string | null;
+  updated: string; updated_by: string | null; note: Note | null; coordinator: string; total: number; quote: boolean; paid: number; left: number; paid_state: number;
+  pay: string; files: string | null; call: string | null;
+};
+export type Update = { id: number; kind: 'note' | 'payment' | 'review' | 'delivered' | 'status'; text: string; order: string; name: string; at: string; new: boolean };
+export type Orders = { orders: Order[]; updates: Update[]; new: number };
+
+export type Recent =
+  | { kind: 'call'; ref: string; title: string; at: string; secs: number }
+  | { kind: 'callback'; id: number; title: string; slot: string; at: string; with: string }
+  | { kind: 'chat'; title: string; at: string };
+export type Home = { name: string; new: number; order: Order | null; active: number; recent: Recent[]; fin: { reply: number | null; on: boolean }; at: string };
