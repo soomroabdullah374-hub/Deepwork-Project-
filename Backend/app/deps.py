@@ -1,4 +1,5 @@
 """Request dependencies: the signed-in dashboard user, and simple rate limits for public forms."""
+import ipaddress
 import time
 from collections import defaultdict, deque
 from threading import Lock
@@ -7,6 +8,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.requests import HTTPConnection
 
 from . import db
+from .config import get_settings
 from .security import read_session
 from .services import app_auth
 
@@ -52,9 +54,16 @@ def no_viewers(request: Request, user: dict = Depends(current_user)) -> None:
 
 
 def client_ip(request: HTTPConnection) -> str:
-    # X-Forwarded-For is only believed from a proxy uvicorn trusts (FORWARDED_ALLOW_IPS); uvicorn then puts the
-    # visitor's address here. Reading the header directly would let anyone pick a new address for each request.
-    return request.client.host if request.client else "unknown"
+    """The visitor's address. Behind a host's front door that is what the door writes in CLIENT_IP_HEADER. Only a header the
+    door always writes itself will do: X-Forwarded-For can start with whatever a visitor makes up, so anyone could pick a new
+    address for each request. One household has a whole block of IPv6 addresses; it counts as one visitor."""
+    name = get_settings().client_ip_header
+    seen = (request.headers.get(name, "") if name else "").strip() or (request.client.host if request.client else "unknown")
+    try:
+        ip = ipaddress.ip_address(seen)
+    except ValueError:
+        return seen[:64]
+    return str(ipaddress.ip_network((ip, 64), strict=False)) if ip.version == 6 and not ip.ipv4_mapped else seen
 
 
 class RateLimiter:

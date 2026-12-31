@@ -2,7 +2,7 @@
 from functools import lru_cache
 from urllib.parse import urlsplit
 
-from pydantic import field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -19,9 +19,13 @@ class Settings(BaseSettings):
     # Where the two Next.js apps run (used for CORS and for links in emails)
     site_url: str = "http://localhost:3000"
     dashboard_url: str = "http://localhost:3001"
-    # The public URL of this API (used by the phone provider to reach /api/voice/...)
-    public_api_url: str = "http://localhost:8000"
+    # The public address of this API: the app, the dashboard's live calls and Twilio connect to it. On Render it is known without
+    # filling it in; set PUBLIC_API_URL there only when the API gets a domain of its own.
+    public_api_url: str = Field("http://localhost:8000", validation_alias=AliasChoices("PUBLIC_API_URL", "RENDER_EXTERNAL_URL"))
     extra_cors_origins: str = ""
+    # Behind a host's front door every request comes from that door. This names the header in which it writes the visitor's own
+    # address (on Render: CF-Connecting-IP), for the limits per visitor. Leave it empty when visitors reach the server directly.
+    client_ip_header: str = ""
 
     # First dashboard owner, created on start-up when there are no users yet
     admin_email: str = ""

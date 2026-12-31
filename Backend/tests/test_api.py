@@ -838,3 +838,34 @@ def test_someone_asks_to_be_deleted(client, settings, monkeypatch, capsys):
     db.run("DELETE FROM calls WHERE ref IN ('c_ask1', 'c_ask2')")
     db.run("DELETE FROM escalations WHERE ref = 'e_ask1'")
     db.run("DELETE FROM orders WHERE id = %s", (order["id"],))
+
+
+def test_limits_count_each_visitor_behind_the_hosts_front_door(client, settings):
+    def ask(ip, **more):
+        return client.get("/api/public/orders/DW-2026-9999", params={"email": "nobody@example.com"},
+                          headers={"CF-Connecting-IP": ip} | more).status_code
+
+    # Without the setting everybody counts as one: the header could be made up.
+    codes = [ask(f"198.51.100.{i}") for i in range(31)]
+    assert codes[29] != 429 and codes[30] == 429
+
+    settings.client_ip_header = "CF-Connecting-IP"
+    codes = [ask(f"203.0.113.{i}") for i in range(31)]
+    assert 429 not in codes
+    codes = [ask("203.0.113.99", **{"X-Forwarded-For": f"10.0.0.{i}"}) for i in range(31)]
+    assert codes[29] != 429 and codes[30] == 429        # a made-up X-Forwarded-For changes nothing
+    codes = [ask(f"2001:db8:1:2::{i:x}") for i in range(1, 32)]
+    assert codes[29] != 429 and codes[30] == 429        # the addresses of one IPv6 household
+    assert ask("2001:db8:1:3::1") != 429
+
+
+def test_the_server_knows_its_address_on_render(monkeypatch):
+    from app.config import Settings
+    monkeypatch.delenv("PUBLIC_API_URL", raising=False)
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://deepwork-api.onrender.com")
+    assert Settings().public_api_url == "https://deepwork-api.onrender.com" and not Settings().local
+    monkeypatch.setenv("PUBLIC_API_URL", "https://api.example.com")
+    assert Settings().public_api_url == "https://api.example.com"
+    monkeypatch.delenv("PUBLIC_API_URL")
+    monkeypatch.delenv("RENDER_EXTERNAL_URL")
+    assert Settings().local

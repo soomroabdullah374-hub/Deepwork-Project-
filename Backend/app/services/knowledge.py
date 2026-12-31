@@ -77,16 +77,21 @@ def chunk_count(body: str) -> int:
     return max(1, len(chunks(body)))
 
 
+def _all(sql: str, conn: Connection | None) -> list[dict]:
+    if conn:
+        return db.kept(conn, sql)
+    with db.tx() as c:
+        return db.kept(c, sql)
+
+
 def live_docs(conn: Connection | None = None) -> list[dict]:
-    sql = "SELECT id, title, kind, body FROM knowledge_docs WHERE status = 'Live' ORDER BY id"
-    return conn.execute(sql).fetchall() if conn else db.all_rows(sql)
+    return _all("SELECT id, title, kind, body FROM knowledge_docs WHERE status = 'Live' ORDER BY id", conn)
 
 
 def price_lines(conn: Connection | None = None) -> list[str]:
     """The price list as passages, one per service, so price questions match it like any document."""
-    sql = "SELECT name, price_label, days, availability FROM services ORDER BY sort, id"
     out = []
-    for s in (conn.execute(sql).fetchall() if conn else db.all_rows(sql)):
+    for s in _all("SELECT name, price_label, days, availability FROM services ORDER BY sort, id", conn):
         line = f"{s['name']}: {s['price_label']}" + (f", about {s['days']} working days" if s["days"] else "")
         out.append(line + (" (paused: not taking new orders right now)." if s["availability"] == "paused" else "."))
     return out
@@ -99,14 +104,14 @@ def _words_of(passage: str) -> set:
     return ws
 
 
-def pieces() -> list[tuple[str, str, set, set]]:
+def pieces(conn: Connection | None = None) -> list[tuple[str, str, set, set]]:
     """Every passage Fin can answer from: (source title, text, its words, the title's words)."""
     out = []
-    for d in live_docs():
+    for d in live_docs(conn):
         tw = set(words(d["title"]))
         out += [(d["title"], c, _words_of(c), tw) for c in chunks(d["body"])]
     tw = set(words(PRICE_LIST))
-    return out + [(PRICE_LIST, line, _words_of(line), tw) for line in price_lines()]
+    return out + [(PRICE_LIST, line, _words_of(line), tw) for line in price_lines(conn)]
 
 
 def _has(t: str, ws: set) -> bool:
@@ -126,14 +131,14 @@ def found(t: str, ws: set, tw: set) -> float:
     return 0.5 if _has(t, tw) or alt & tw else 0.0
 
 
-def search(question: str, limit: int = 3) -> list[list]:
-    """Rank the passages of live documents and the price list against a question.
+def search(question: str, limit: int = 3, ps: list | None = None) -> list[list]:
+    """Rank the passages of live documents and the price list (`ps`, when the caller has them already) against a question.
     Returns [[source title, score 0..1, text], ...]. A word that nothing Fin knows contains (say "Flutter")
     halves the score: the question is probably about something the documents do not cover."""
     q = set(words(question))
     if not q:
         return []
-    ps = pieces()
+    ps = pieces() if ps is None else ps
     if not ps:
         return []
     n = len(ps)

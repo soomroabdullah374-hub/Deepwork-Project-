@@ -76,6 +76,10 @@ export function screen(name, params) {
   return api('GET', '/screens/' + name + qs);
 }
 
+// what the menu and the top bar show, and when it was asked for
+let nav = null;
+let navAt = Date.now();
+
 /**
  * Give a design component live data: reload() fetches the screen again into state.api, and
  * poll() repeats that every few seconds while the tab is visible.
@@ -83,21 +87,25 @@ export function screen(name, params) {
 export function attachData(component, name, params) {
   // React's strict mode mounts, unmounts and mounts again: start each mount fresh
   component.__gone = false;
-  component.reload = async () => {
+  const load = async (repeat) => {
     try {
-      const d = await screen(name, typeof params === 'function' ? params() : params);
+      const ask = typeof params === 'function' ? params() : params;
+      // a repeat brings the menu's data along only when that is half a minute old or one of its counts has changed
+      const d = await screen(name, repeat && nav && Date.now() - navAt < 28000 ? { ...ask, seen: nav.mark } : ask);
+      if (d.nav) shareNav(d.nav);
+      else d.nav = nav;
       if (!component.__gone) component.setState({ api: d, apiError: null });
-      shareNav(d && d.nav);
       return d;
     } catch (e) {
       if (!component.__gone) component.setState({ apiError: e.message });
       return null;
     }
   };
+  component.reload = () => load(false);
   component.poll = (ms) => {
     clearInterval(component.__poll);
     component.__poll = setInterval(() => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible') component.reload();
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') load(true);
     }, ms);
   };
   component.stopData = () => {
@@ -125,6 +133,16 @@ export function toast(component, text, bad = false) {
 }
 
 /** Tell the navigation and top bar about fresh counts. */
-export function shareNav(nav) {
-  if (nav && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('dw:nav', { detail: nav }));
+export function shareNav(fresh) {
+  if (!fresh || typeof window === 'undefined') return;
+  nav = fresh;
+  navAt = Date.now();
+  window.dispatchEvent(new CustomEvent('dw:nav', { detail: fresh }));
+}
+
+/** Fresh counts, notifications and banner while the tab is open, when no screen has brought them for half a minute. */
+export function keepNavFresh() {
+  if (document.visibilityState !== 'visible' || Date.now() - navAt < 33000) return;
+  navAt = Date.now();   // also when it fails: the next try is in half a minute
+  screen('nav').then(shareNav).catch(() => {});
 }

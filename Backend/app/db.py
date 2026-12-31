@@ -1,5 +1,9 @@
 """Postgres access with a psycopg connection pool. Rows come back as dicts."""
+import threading
+import time
+from collections import OrderedDict
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Iterator
 
 from psycopg import Connection
@@ -10,6 +14,16 @@ from psycopg_pool import ConnectionPool
 from .config import get_settings
 
 _pool: ConnectionPool | None = None
+
+# When somebody last needed the database: a request, or a call. What the server does by itself (worker.py) sets own_work and
+# does not count.
+_used = time.monotonic()
+own_work: ContextVar[bool] = ContextVar("own_work", default=False)
+
+
+def quiet_for() -> float:
+    """How many seconds nobody has needed the database."""
+    return time.monotonic() - _used
 
 
 def open_pool() -> ConnectionPool:
@@ -39,6 +53,9 @@ def close_pool() -> None:
 @contextmanager
 def tx() -> Iterator[Connection]:
     """A connection inside one transaction: committed on success, rolled back on error."""
+    global _used
+    if not own_work.get():
+        _used = time.monotonic()
     pool = open_pool()
     with pool.connection() as conn:
         yield conn
@@ -52,6 +69,30 @@ def all_rows(sql: str, params: Any = None) -> list[dict]:
 def one_row(sql: str, params: Any = None) -> dict | None:
     with tx() as c:
         return c.execute(sql, params).fetchone()
+
+
+_kept: OrderedDict[tuple[str, str], list[dict]] = OrderedDict()   # (question, fingerprint of the answer) -> the answer
+_keeping = threading.Lock()
+KEEP = 24
+
+
+def kept(conn: Connection, sql: str, params: Any = ()) -> list[dict]:
+    """The rows of a heavy question that a screen repeats all day. The database first sends one short fingerprint of the
+    answer, and the rows themselves only when it is not the same as before: what leaves the database is counted (and on
+    a free plan limited) by the host."""
+    mark = conn.execute(f"SELECT encode(sha256(convert_to(coalesce(string_agg(r::text, E'\\n'), ''), 'UTF8')), 'hex') AS mark "
+                        f"FROM ({sql}) r", params).fetchone()["mark"]
+    with _keeping:
+        rows = _kept.get((sql, mark))
+        if rows is not None:
+            _kept.move_to_end((sql, mark))
+    if rows is None:
+        rows = conn.execute(sql, params).fetchall()
+        with _keeping:
+            _kept[(sql, mark)] = rows
+            while len(_kept) > KEEP:
+                _kept.popitem(last=False)
+    return [dict(r) for r in rows]
 
 
 def run(sql: str, params: Any = None) -> int:

@@ -17,7 +17,6 @@ cp .env.example .env        # then fill in DATABASE_URL and SECRET_KEY at least
 - New orders name the first owner as their coordinator. Orders over the Large order amount (rule E8 on the Agent screen) wait for a person; `AUTO_ORDER_LIMIT_CENTS` applies only if that rule has no amount.
 - The first owner account is created on start-up from `ADMIN_EMAIL` and `ADMIN_PASSWORD`. Add more people with `python -m scripts.create_user email "Name" --role Staff`, or invite them from Settings in the dashboard.
 - `GET /api/health` shows which services are switched on.
-- Run it as **one process** (no `--workers`, one instance at the host). Calls that are going on live in its memory, and the people who listen in or join from the dashboard have to reach the same process. Restarting it ends the calls that are going on. The host has to allow WebSockets, serve https, and not put the service to sleep.
 
 The API works without any outside service keys:
 
@@ -28,6 +27,26 @@ The API works without any outside service keys:
 | No email account | Emails are saved in the log as Queued and go out once you connect a Google account (dashboard, Settings > Email sending). Until then nobody can sign in to the app with a code. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | The app does not offer "Continue with Google". |
 | `TWILIO_*` | No phone line, no text messages, no call alerts to the owner's phone. |
+
+## At a host
+
+`render.yaml` in the main folder sets it up on Render, and the main `README.md` has the order of the steps. At another host:
+
+- Build with `pip install -r requirements.txt` (Python 3.13), run `python -m scripts.migrate` before each start (it can run any number of
+  times), and start with `uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1`.
+- **One process**: one instance, one worker. Calls that are going on live in its memory, and the people who listen in or join from the
+  dashboard have to reach the same process. Say `--workers 1`, because some hosts ask for more through `WEB_CONCURRENCY`. Stopping it
+  ends the calls that are going on; it needs up to 20 seconds to finish them properly.
+- The host has to allow WebSockets, serve https, let the server reach `smtp.gmail.com` on port 587 or 465, and not put it to sleep.
+- **Health check**: `GET /api/up`. It answers without asking the database.
+- Set `PUBLIC_API_URL` to the server's own https address, and `CLIENT_IP_HEADER` to the header in which the host writes the visitor's
+  address. Without it all visitors count as one, and the limits against floods of requests stop everybody.
+
+**The database can sleep.** Neon's smallest plan counts the hours a database is awake and the data that leaves it. While somebody uses
+the website, the app or the dashboard, the server looks every 30 seconds for reminders, emails, notifications and promised calls that are
+due (`app/worker.py`). Four minutes after the last person has left it stops asking, and wakes up by itself for the next thing that is due.
+An open dashboard keeps the database awake. Its screens repeat their questions every few seconds, so long lists come out of the database
+only when something in them has changed (`kept` in `app/db.py`).
 
 ## Prices on the website
 
@@ -93,6 +112,7 @@ Expo's push service and need no key here. `App/README.md` says what the builds o
 | `app/routers/actions.py` | Everything the dashboard changes: orders, escalations, inbox replies, knowledge base, catalogue, Fin's settings, website text, team and alerts |
 | `app/routers/voice.py` | Twilio webhooks and the ConversationRelay WebSocket |
 | `app/routers/mail_setup.py` | The dashboard's email setup screen: the live test, saving and removing the account |
+| `app/worker.py` | What the server does by itself: reminders, sending, call backs, cleaning up |
 | `app/services/app_live.py` | A call in the app from start to end, with everybody who is in it |
 | `app/services/app_prompt.py` | What Fin is told on those calls, its tools, and the sentences that are always the same |
 | `app/services/speech.py`, `spoken.py`, `call_audio.py` | Hearing and speaking; how amounts and numbers are read out; the recording |
@@ -104,6 +124,7 @@ Expo's push service and need no key here. `App/README.md` says what the builds o
 | `app/services/assistant.py` | The website's chat |
 | `app/services/email.py` | Email queue, sending, delivery webhooks and every email the system sends |
 | `app/services/mail_account.py` | The Google account emails go out from: the test, the encrypted app password, the daily limit |
+| `app/services/privacy.py`, `scripts/forget.py` | What is known about one person, and deleting it |
 | `app/services/email_types.py` | The 11 kinds of email and their words, as the setup screen previews them |
 | `app/services/app_link.py` | "Send me the app link": the store links and who gets them |
 | `app/services/phone.py` | Twilio REST calls: texts, alert calls, ringing the owner, request signatures |

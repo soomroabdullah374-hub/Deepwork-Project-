@@ -30,9 +30,9 @@ MAX_ATTEMPTS = 5             # then the email counts as failed (the Email log sa
 CODE = "Sign-in code"
 
 
-def enabled() -> bool:
+def enabled(conn: Connection | None = None) -> bool:
     """Emails can go out: a Gmail account is connected, or a Resend key is set."""
-    return mail_account.connected() or bool(get_settings().resend_api_key)
+    return mail_account.connected(conn) or bool(get_settings().resend_api_key)
 
 
 def queue(conn: Connection, *, kind: str, to: str, ref: str | None, subject: str, body: str, cta: str = "",

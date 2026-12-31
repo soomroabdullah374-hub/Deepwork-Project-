@@ -1,0 +1,44 @@
+# The Python server (Backend/) on render.com: New > Blueprint > this repository. README.md, "Put it online", has the whole order.
+services:
+  - type: web
+    name: deepwork-api
+    runtime: python
+    region: singapore          # close to the database, so make that in Singapore too. A region can't be changed later.
+    plan: starter              # not the free one: that falls asleep after 15 minutes and may not send email through Gmail
+    numInstances: 1            # one process holds all calls that are going on: never more than one instance or worker
+    rootDir: Backend
+    buildCommand: pip install -r requirements.txt
+    preDeployCommand: python -m scripts.migrate
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /api/up   # answers without the database, so the database can sleep when nobody is there
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.18
+      - key: SECRET_KEY        # Render makes it up. When it changes, everybody signs in again and the Gmail app password is entered again.
+        generateValue: true
+      - key: CLIENT_IP_HEADER
+        value: CF-Connecting-IP
+      # Render asks for these once, when it reads this file for the first time. Later they are under Environment.
+      - key: DATABASE_URL
+        sync: false
+      - key: SITE_URL
+        sync: false
+      - key: DASHBOARD_URL
+        sync: false
+      - key: ADMIN_NAME
+        sync: false
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: OWNER_EMAIL
+        sync: false
+      - key: CONTACT_EMAIL
+        sync: false
+      - key: ASSEMBLYAI_API_KEY
+        sync: false
+      - key: XAI_API_KEY
+        sync: false
+      - key: ELEVENLABS_API_KEY
+        sync: false
+      # Everything else in Backend/.env.example is optional and can be added under Environment at any time.

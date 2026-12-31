@@ -6,7 +6,7 @@ import React from 'react';
 import { DCLogic, DcLink, DcStyle, dcInterp, dcList, dcStyle } from '../lib/dc';
 import { callInApp } from '../lib/calls';
 import { NavContext } from '../lib/nav';
-import { api, screen, shareNav, toast } from '../lib/client';
+import { api, screen, shareNav, toast, keepNavFresh } from '../lib/client';
 
 export const DESIGN_PROPS = {"banner":{"editor":"boolean","default":false},"crumb":{"editor":"text","default":"Overview"},"$preview":{"width":1200,"height":160}};
 
@@ -15,10 +15,7 @@ class Component extends DCLogic {
   constructor(p) { super(p); this.state = { taken: null, ringing: null, bell: false, read: {}, tab: 0, pal: false, newOpen: false, q: '', scope: 0, hi: 0, now: 0 }; }
   componentDidMount() {
     this.t = setInterval(() => this.setState({ now: this.state.now + 1 }), 1000);
-    // fresh counts, notifications and banner every 30 seconds while the tab is open
-    this.navT = setInterval(() => {
-      if (document.visibilityState === 'visible') screen('nav').then(shareNav).catch(() => {});
-    }, 30000);
+    this.navT = setInterval(keepNavFresh, 4000);
     // ⌘K / Ctrl+K opens search; the letters in the New menu pick an item while it is open
     this.onKey = (e) => {
       if ((e.metaKey || e.ctrlKey) && String(e.key).toLowerCase() === 'k') {
