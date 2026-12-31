@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { BackHandler, KeyboardAvoidingView, Platform, View, useWindowDimensions } from 'react-native';
+import { BackHandler, Platform, View, useWindowDimensions } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { askForMic } from '@/call/permission';
 import { app, problem } from '@/lib/api';
@@ -8,7 +8,7 @@ import { cap } from '@/lib/words';
 import { A, Col, Grow, Row } from '@/ui/box';
 import { Button, Link } from '@/ui/button';
 import { Icon } from '@/ui/icon';
-import { useKeyboard } from '@/ui/keyboard';
+import { AboveKeyboard, useKeyboard } from '@/ui/keyboard';
 import { Logo } from '@/ui/logo';
 import { EASE, bar, glide, rise, run } from '@/ui/motion';
 import { Ring, Ripples } from '@/ui/ring';
@@ -85,8 +85,8 @@ export default function Welcome() {
 
   return (
     <Screen dark>
-      <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
-        <Scroll bounces={false} contentContainerStyle={{ flexGrow: 1, paddingTop: edges.top, paddingBottom: typing ? 14 : edges.bottom, paddingHorizontal: 22 }}>
+      <AboveKeyboard>
+        <Scroll fields bounces={false} contentContainerStyle={{ flexGrow: 1, paddingTop: edges.top, paddingBottom: typing ? 14 : edges.bottom, paddingHorizontal: 22 }}>
           <Row g={10}>
             <Logo size={20} dark />
             <Grow />
@@ -177,7 +177,7 @@ export default function Welcome() {
             </>}
           </A>
         </Scroll>
-      </KeyboardAvoidingView>
+      </AboveKeyboard>
     </Screen>
   );
 }

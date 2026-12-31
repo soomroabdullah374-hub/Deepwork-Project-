@@ -13,20 +13,22 @@ type Props = {
   /** height, corner, background, letters, size, weight, border */
   h?: number; r?: number; bg?: string; c?: string; s?: number; w?: Weight; line?: string;
   /** an icon in front: its path, size and line width */ icon?: string; is?: number; iw?: number;
-  /** anything else in front */ before?: ReactNode;
+  /** anything else in front */ before?: ReactNode; /** the icon comes after the words */ after?: boolean;
   busy?: boolean; off?: boolean; label?: string;
   style?: StyleProp<ViewStyle>;
 };
 
-export function Button({ t, onPress, to, h = 52, r = 16, bg = CLAY, c = NIGHT, s = 16, w = 700, line, icon, is = 16, iw = 2.4, before, busy = false, off = false, label, style }: Props) {
+export function Button({ t, onPress, to, h = 52, r = 16, bg = CLAY, c = NIGHT, s = 16, w = 700, line, icon, is = 16, iw = 2.4, before, after = false, busy = false, off = false, label, style }: Props) {
+  const sign = icon ? <Icon d={icon} s={is} w={iw} c={c} /> : null;
   return (
     <Tap to={to} onPress={onPress} label={label ?? t} disabled={busy || off} aria-busy={busy} aria-disabled={off}
       style={[{
         minHeight: h, borderRadius: r, backgroundColor: bg, borderWidth: line ? 1 : 0, borderColor: line, flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
         gap: 8, paddingHorizontal: 14, opacity: off ? 0.5 : 1,
       }, style]}>
-      {busy ? <ActivityIndicator size="small" color={c} /> : before ?? (icon ? <Icon d={icon} s={is} w={iw} c={c} /> : null)}
+      {busy ? <ActivityIndicator size="small" color={c} /> : before ?? (after ? null : sign)}
       <T s={s} w={w} c={c} center style={{ flexShrink: 1 }}>{t}</T>
+      {after && sign}
     </Tap>
   );
 }

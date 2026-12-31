@@ -1,9 +1,10 @@
-import type { ComponentRef, ReactNode, Ref } from 'react';
+import { useCallback, useRef, type ComponentRef, type ReactNode, type Ref } from 'react';
 import { RefreshControl, ScrollView, View, type ScrollViewProps, type StyleProp, type ViewStyle } from 'react-native';
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Icon, I } from './icon';
+import { useFieldInView } from './keyboard';
 import { Tap } from './tap';
 import { CREAM, INK, LINE, NIGHT, RUST, WHITE } from './theme';
 
@@ -24,13 +25,19 @@ export function Screen({ dark = false, bg, style, children }: { dark?: boolean; 
 }
 
 export type Scroller = ComponentRef<typeof ScrollView>;
-type ScrollProps = Omit<ScrollViewProps, 'style' | 'ref'> & { ref?: Ref<Scroller>; style?: StyleProp<ViewStyle>; /** pull down to ask again */ refresh?: () => Promise<unknown>; busy?: boolean };
+type ScrollProps = Omit<ScrollViewProps, 'style' | 'ref' | 'onScroll'> & {
+  ref?: Ref<Scroller>; style?: StyleProp<ViewStyle>;
+  /** pull down to ask again */ refresh?: () => Promise<unknown>; busy?: boolean;
+  /** there are fields in it: the one being typed in is kept in view */ fields?: boolean;
+};
 
-export function Scroll({ refresh, busy = false, style, ...rest }: ScrollProps) {
+export function Scroll({ refresh, busy = false, fields = false, style, ref, ...rest }: ScrollProps) {
+  const own = useRef<Scroller>(null), y = useFieldInView(own, fields);
+  const both = useCallback((x: Scroller | null) => { own.current = x; if (typeof ref === 'function') ref(x); else if (ref) ref.current = x; }, [ref]);
   return (
-    <ScrollView showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
+    <ScrollView ref={both} onScroll={fields ? (e) => { y.current = e.nativeEvent.contentOffset.y; } : undefined} scrollEventThrottle={32} showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
       refreshControl={refresh ? <RefreshControl refreshing={busy} onRefresh={() => void refresh()} tintColor={RUST} colors={[RUST]} /> : undefined}
-      {...rest} style={[{ flex: 1 }, style]} />
+      {...rest} style={[rest.horizontal ? { flexGrow: 0, flexShrink: 0 } : { flex: 1 }, style]} />
   );
 }
 
@@ -41,12 +48,12 @@ export function useBack() {
 }
 
 /** The square button most screens start with. */
-export function Back({ onPress, bg = WHITE, label = 'Back', icon = I.back }: { onPress?: () => void; bg?: string; label?: string; icon?: string }) {
+export function Back({ onPress, bg = WHITE, label = 'Back', icon = I.back, size = bg === WHITE ? 46 : 44 }: { onPress?: () => void; bg?: string; label?: string; icon?: string; size?: number }) {
   const back = useBack();
   const onDark = bg.startsWith('#2');
   return (
     <Tap label={label} onPress={onPress ?? back} press={0.94} style={{
-      width: 44, height: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: bg, borderWidth: bg === WHITE ? 1 : 0, borderColor: LINE,
+      width: size, height: size, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: bg, borderWidth: bg === WHITE ? 1 : 0, borderColor: LINE,
     }}>
       <Icon d={icon} s={18} w={2.4} c={onDark ? CREAM : INK} />
     </Tap>

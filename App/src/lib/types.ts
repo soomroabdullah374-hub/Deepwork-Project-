@@ -19,3 +19,18 @@ export type Recent =
   | { kind: 'callback'; id: number; title: string; slot: string; at: string; with: string }
   | { kind: 'chat'; title: string; at: string };
 export type Home = { name: string; new: number; order: Order | null; active: number; recent: Recent[]; fin: { reply: number | null; on: boolean }; at: string };
+
+export type Draft = {
+  code: string; area: string; title: string; items: { code: string; name: string; cents: number | null }[]; rows: { k: string; l: string; v: string }[];
+  cents: number; quote: boolean; days: number | null;
+};
+export type CallSummary = {
+  ref: string; title: string; at: string; secs: number; tag: string; live: boolean; summary: string; draft: Draft | null; order: string | null; owner: string;
+  lines: { who: 'fin' | 'you' | 'team'; t: string }[]; rating: number | null; recording: boolean; callback: { ref: string; slot: string; way: 'app' | 'phone' } | null;
+};
+export type Message = {
+  id: number; who: 'fin' | 'you' | 'team'; by: string | null; text: string; at: string;
+  card: { code: string; price: string; days: number | null } | null; link: { t: string; to: string } | null;
+};
+export type Chat = { messages: Message[]; more: boolean; chips: string[]; greeting: string };
+export type PastCall = { ref: string; title: string; at: string; secs: number; tag: string; unsent: boolean };

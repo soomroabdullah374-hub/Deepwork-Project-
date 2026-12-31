@@ -51,6 +51,9 @@ export function ago(iso: string, now = new Date()): string {
 /** 130 -> "2 min", 40 -> "40 s" */
 export const length = (secs: number) => (secs < 60 ? `${Math.max(1, Math.round(secs))} s` : `${Math.round(secs / 60)} min`);
 
+/** 192 -> "3 min 12 s" */
+export const exactly = (secs: number) => [secs >= 60 ? `${Math.floor(secs / 60)} min` : '', secs % 60 || secs < 60 ? `${Math.round(secs % 60)} s` : ''].filter(Boolean).join(' ');
+
 /** 94000 ms -> "1:34" */
 export const timer = (ms: number) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 

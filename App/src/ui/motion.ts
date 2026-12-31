@@ -15,7 +15,7 @@ export async function readMotionSetting() {
   try { still = await AccessibilityInfo.isReduceMotionEnabled(); } catch { still = false; }
 }
 
-type Frames = Record<string, object>;
+export type Frames = Record<string, object>;
 type Options = { delay?: number; ease?: Curve; loop?: boolean; keep?: boolean; back?: boolean };
 
 /** `animation: <frames> <ms> <ease> <delay> both` or, with loop, `infinite`. */

@@ -10,6 +10,7 @@ import { useMe, useSession } from '@/lib/session';
 import { timer } from '@/lib/words';
 import { A, Col, Grow, Row } from '@/ui/box';
 import { Icon, I } from '@/ui/icon';
+import { Above } from '@/ui/keyboard';
 import { EASE, blink, fade, rise, run } from '@/ui/motion';
 import { Ring, Ripples } from '@/ui/ring';
 import { useEdges } from '@/ui/screen';
@@ -46,12 +47,15 @@ export function AroundCalls({ children }: { children: ReactNode }) {
   return (
     <>
       {bar && <Line />}
-      <SafeAreaInsetsContext.Provider value={bar ? { ...insets, top: 0 } : insets}><View style={{ flex: 1 }}>{children}</View></SafeAreaInsetsContext.Provider>
+      <Above value={bar ? LINE_HEIGHT + insets.top : 0}>
+        <SafeAreaInsetsContext.Provider value={bar ? { ...insets, top: 0 } : insets}><View style={{ flex: 1 }}>{children}</View></SafeAreaInsetsContext.Provider>
+      </Above>
       <Incoming />
     </>
   );
 }
 
+const LINE_HEIGHT = 44;
 /** The microphone is on, so every other screen says so. */
 function Line() {
   const top = useSafeAreaInsets().top;
@@ -60,7 +64,7 @@ function Line() {
   useEvery(500, () => setNow(Date.now()));
   const t = lost ? 'Reconnecting' : !since ? 'Connecting' : `On a call with ${person?.state === 'joined' ? person.name : 'Fin'}${muted ? ', muted' : ''}`;
   return (
-    <Tap to="/call" label={`${t}. Back to the call`} press={1} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44 + top, paddingTop: top, paddingHorizontal: 16, backgroundColor: BLUSH }}>
+    <Tap to="/call" label={`${t}. Back to the call`} press={1} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, height: LINE_HEIGHT + top, paddingTop: top, paddingHorizontal: 16, backgroundColor: BLUSH }}>
       <A style={[{ width: 8, height: 8, borderRadius: 4, backgroundColor: RUST }, !muted && run(blink(), 1800, { ease: 'ease-in-out', loop: true })]} />
       <T s={13} w={600} c={BRICK} numberOfLines={1} style={{ flexShrink: 1 }}>{t}</T>
       {!!since && <T s={13} c={BRICK} style={{ fontVariant: ['tabular-nums'] }}>{timer(now - since)}</T>}

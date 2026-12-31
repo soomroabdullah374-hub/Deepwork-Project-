@@ -4,6 +4,7 @@ import Constants from 'expo-constants';
 import * as Device from 'expo-device';
 import { Platform } from 'react-native';
 import { app } from './api';
+import { load } from './data';
 
 export type Allowed = 'yes' | 'no' | 'ask' | 'none';
 let mine = '';
@@ -12,10 +13,15 @@ type Extra = { link?: unknown; kind?: unknown };
 const extra = (n: Notifications.Notification): Extra => (n.request.content.data ?? {}) as Extra;
 const linkOf = (n: Notifications.Notification) => { const l = extra(n).link; return typeof l === 'string' && /^\/(?!\/)/.test(l) ? l : ''; };
 
+/** The screen that shows this kind of news itself while it is open. */
+let looking = { link: '', path: '' };
+
 Notifications.setNotificationHandler({
   // while the app is open, a call shows the app's own "is calling" screen instead of a notification
   handleNotification: async (n) => {
-    const show = extra(n).kind !== 'call';
+    const seen = !!looking.link && linkOf(n) === looking.link;
+    if (seen) void load(looking.path);
+    const show = extra(n).kind !== 'call' && !seen;
     return { shouldShowBanner: show, shouldShowList: show, shouldPlaySound: show, shouldSetBadge: false };
   },
 });
@@ -67,6 +73,14 @@ export async function forgetPush(): Promise<string> {
 
 export async function clearDelivered() {
   try { await Notifications.dismissAllNotificationsAsync(); } catch { /* nothing to clear */ }
+}
+
+/** While the screen at `link` is open, news about it goes straight into that screen (`path` is asked again), and what already arrived is put away. */
+export function lookingAt(link: string, path: string): () => void {
+  const mine = looking = { link, path };
+  Notifications.getPresentedNotificationsAsync()
+    .then((all) => Promise.all(all.filter((n) => linkOf(n) === link).map((n) => Notifications.dismissNotificationAsync(n.request.identifier)))).catch(() => {});
+  return () => { if (looking === mine) looking = { link: '', path: '' }; };
 }
 
 /** `open` gets the screen a tapped notification leads to, `ring` runs when somebody calls while the app is open. */

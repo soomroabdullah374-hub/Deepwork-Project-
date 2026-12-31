@@ -52,5 +52,5 @@ export function Field({ s = 16, w = 400, c = INK, f = 'sans', style, ...rest }: 
 }
 
 const styles = StyleSheet.create({
-  field: { padding: 0, margin: 0, ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : null) },
+  field: { minWidth: 0, padding: 0, margin: 0, ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : null) },
 });
