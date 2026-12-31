@@ -13,6 +13,7 @@ export function Icon({ d, s = 22, w = 2, c = INK, fill = 'none' }: { d: string; 
 export const I = {
   back: 'M15 6l-6 6 6 6',
   next: 'M9 6l6 6-6 6',
+  search: 'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.3-4.3',
   up: 'M12 19V5M5 12l7-7 7 7',
   down: 'M6 9l6 6 6-6',
   star: 'M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z',
