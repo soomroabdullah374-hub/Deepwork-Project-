@@ -12,6 +12,7 @@ in a phone app, and in a chat on the website. The team follows and joins everyth
 
 The website, the dashboard and the app only talk to the server, and only the server talks to the database and to other companies.
 Details are in [`Backend/README.md`](Backend/README.md) and [`App/README.md`](App/README.md).
+What differs from the design, and why, is in [`DESIGN-NOTES.md`](DESIGN-NOTES.md).
 
 ## Start it on your computer
 
@@ -97,8 +98,8 @@ The order matters, because each part needs the address of the one before.
 6. **App.** Build it as `App/README.md` says, with the server's address. Once it is in a store, set `APP_STORE_URL` and
    `PLAY_STORE_URL` on the server, and `APP_ID`, `APPLE_TEAM_ID` and `ANDROID_CERT_SHA256` on the website.
 
-Before the first customer: read the website's Privacy and Terms pages and adjust them to your studio (`Webapp/components/site/Legal.jsx`),
-and the documents on the Knowledge screen, because Fin answers from them.
+Before the first customer: replace the design's sample projects, team and address with your own, read the Privacy and Terms pages, and
+read the documents on the Knowledge screen, because Fin answers from them. [`DESIGN-NOTES.md`](DESIGN-NOTES.md) says where each of them is.
 
 ## Good to know
 
