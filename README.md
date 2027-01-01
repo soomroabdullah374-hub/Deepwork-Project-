@@ -92,6 +92,7 @@ The order matters, because each part needs the address of the one before.
    | `NEXT_PUBLIC_DASHBOARD_URL` | The address of the dashboard |
 
    They are built into the pages: after changing one, deploy again.
+   Vercel's free plan is for non-commercial sites only, so a studio needs its Pro plan.
 4. **Check** that `SITE_URL` and `DASHBOARD_URL` on Render are exactly these addresses, with `https://` and without a slash at the end.
    Otherwise browsers are not let in.
 5. **Email.** Sign in to the dashboard and connect the Gmail address under Settings > Email sending.
