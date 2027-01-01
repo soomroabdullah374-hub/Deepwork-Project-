@@ -25,7 +25,7 @@ const time = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, 
 export function Reel({ d }: { d: Clips }) {
   const { clip, secs, jump } = useFilm(d), [back, big, small] = SCENES[clip]!;
   return (
-    <Play under={<Hint t="Tap a clip to jump to it" />}>
+    <Play under={<Hint t="Click a clip to jump to it" />}>
       <View aria-hidden style={{ position: 'absolute', left: 24, top: 0, width: 106, height: 188, borderRadius: 14, boxShadow: SHADOW }}>
         <A style={[FULL, { borderRadius: 14, overflow: 'hidden', backgroundColor: back }, glide('backgroundColor', 600)]}>
           <Row g={3} style={{ position: 'absolute', left: 6, right: 6, top: 6 }}>
@@ -56,7 +56,7 @@ export function Reel({ d }: { d: Clips }) {
 export function Wide({ d }: { d: Clips }) {
   const { clip, at, jump } = useFilm(d), [back, big, small] = SCENES[clip]!, pod = d.kind === 'pod';
   return (
-    <Play under={<Hint t="Tap a clip to jump to it" />}>
+    <Play under={<Hint t="Click a clip to jump to it" />}>
       <View aria-hidden style={{ height: 142, marginHorizontal: 22, borderRadius: 12, boxShadow: SHADOW }}>
         <A style={[FULL, { borderRadius: 12, overflow: 'hidden', backgroundColor: back }, glide('backgroundColor', 600)]}>
           <A style={[{ position: 'absolute', left: 20, top: 16, width: 110, height: 110, borderRadius: 55, backgroundColor: big, opacity: pod ? 0.25 : 0.9 }, glide('backgroundColor', 600)]} />

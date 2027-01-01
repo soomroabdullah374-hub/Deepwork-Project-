@@ -6,6 +6,7 @@ they can't be reached, Fin falls back to the rule-based answers from the design,
 import json
 import logging
 import re
+import time
 import uuid
 
 import anthropic
@@ -446,7 +447,7 @@ def _history(sid: str, limit: int = 12) -> list[dict]:
 
 
 async def reply(question: str, session_id: str | None, page: str = "") -> dict:
-    question = question.strip()[:1000]
+    question, t0 = question.strip()[:1000], time.monotonic()
     sid = _session(session_id, page)
     answer = None
     source = "rules"
@@ -461,14 +462,29 @@ async def reply(question: str, session_id: str | None, page: str = "") -> dict:
         answer = rules_or_kb(question)
     answer.pop("from_kb", None)
     lang, asked = answer.pop("lang", "english"), answer.pop("asked", "")
-    if answer.pop("unknown", False):
+    unknown = answer.pop("unknown", False)
+    if unknown:
         knowledge.record_gap(*gap(question, lang, asked, "Asked on the website chat"))
+    about = how(answer, unknown, t0)
     with db.tx() as c:
         c.execute("INSERT INTO chat_messages (session_id, role, content, source) VALUES (%s, 'user', %s, %s)", (sid, question, source))
-        mid = c.execute("INSERT INTO chat_messages (session_id, role, content, source) VALUES (%s, 'assistant', %s, %s) RETURNING id",
-                        (sid, answer["text"], source)).fetchone()["id"]
+        mid = c.execute("INSERT INTO chat_messages (session_id, role, content, source, extra) VALUES (%s, 'assistant', %s, %s, %s) RETURNING id",
+                        (sid, answer["text"], source, db.jsonb(about))).fetchone()["id"]
     answer.update({"session_id": sid, "message_id": mid, "source": source})
     return answer
+
+
+def how(answer: dict, unknown: bool, t0: float) -> dict:
+    """How a typed question was answered, kept with the answer for the dashboard's feed: the milliseconds it took, and
+    the document it came from, or that Fin had no answer or was asked for a person."""
+    out = {"ms": round((time.monotonic() - t0) * 1000)}
+    if answer.get("person"):
+        out["person"] = True
+    elif unknown:
+        out["open"] = True
+    elif answer.get("src"):
+        out["src"] = answer["src"]
+    return out
 
 
 def gap(question: str, lang: str, asked: str, where: str) -> tuple[str, str]:

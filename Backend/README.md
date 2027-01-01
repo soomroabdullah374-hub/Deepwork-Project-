@@ -128,6 +128,8 @@ Expo's push service and need no key here. `App/README.md` says what the builds o
 | `app/services/email_types.py` | The 11 kinds of email and their words, as the setup screen previews them |
 | `app/services/app_link.py` | "Send me the app link": the store links and who gets them |
 | `app/services/phone.py` | Twilio REST calls: texts, alert calls, ringing the owner, request signatures |
+| `app/services/feed.py` | "As it happens" on the dashboard's Overview: the busy lines, then the newest calls, orders, hand-overs, emails and answers in the chats |
+| `app/services/zones.py` | What time it is for a caller abroad, from the dialling code |
 | `app/services/activity.py` | "Happening now" on the website's About page: recent calls, orders and call backs, without naming customers |
 | `app/services/busy_line.py` | Every line busy: the caller is promised a call back, and Fin rings them when a line comes free |
 | `migrations/` | `001_schema.sql` tables, `002_seed.sql` reference data, `003_demo.sql` sample data |

@@ -116,7 +116,9 @@ def test_links_open_the_order_or_hand_over_they_name(client, auth):
     assert any(e[19] and e[20] for e in rows)      # at least one came from a call about an order
     top = client.get("/api/screens/nav", headers=auth).json()["top"]
     orders = [n for n in top["notes"] if n["href"].startswith("DashOrders")]
-    assert orders and all(n["href"].split("?order=")[1] in n["text"] for n in orders)
+    who = {r["number"]: r["customer_name"] for r in db.all_rows("SELECT number, customer_name FROM orders")}
+    opens = [(n["href"].split("?order=")[1], n["text"]) for n in orders]
+    assert opens and all(num in text or text.startswith(who[num] + " asked for a quote: ") for num, text in opens)
     found = [p for p in top["palette"] if p[0] == "Orders"]
     assert found and all(p[2].startswith(p[4].split("?order=")[1] + " ") for p in found)
     waiting = [p for p in top["palette"] if p[3].startswith("Escalated")]

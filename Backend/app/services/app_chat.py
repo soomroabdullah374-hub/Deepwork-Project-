@@ -4,6 +4,7 @@ Fin answers from the price list, the knowledge base and the customer's own order
 asks for a person, goes to the team's inbox; the reply written there lands in this chat.
 """
 import re
+import time
 from datetime import datetime
 
 from fastapi.concurrency import run_in_threadpool
@@ -256,12 +257,12 @@ def _rules(user: dict, q: str) -> dict:
         return {"unknown": True}
     if a.get("src") == "Company profile" and a["text"].startswith("We're open"):
         return _fixed(user, "Do you work weekends?")
-    return {"text": a["text"], "code": _code_of(a)}
+    return {"text": a["text"], "code": _code_of(a), "src": a.get("src")}
 
 
 async def reply(user: dict, text: str) -> dict:
     """Save what they typed, answer it, and return both messages."""
-    q = text.strip()[:1000]
+    q, t0 = text.strip()[:1000], time.monotonic()
     sid = await run_in_threadpool(_session, user)
     a = await run_in_threadpool(_fixed, user, q)
     source = "rules"
@@ -274,20 +275,20 @@ async def reply(user: dict, text: str) -> dict:
             out = await run_in_threadpool(assistant.gate, out, q, before.split("\n")[-1])
             link = BOOK if out.get("tab") == 1 else ORDERS if out.get("tab") == 2 else START if out.get("start") else None
             a = ({"person": True} if out.get("person") else {"unknown": True} if out.get("unknown") else
-                 {"text": out["text"], "link": link, "code": _code_of(out)}) | {"lang": out.get("lang", "english"), "asked": out.get("asked", "")}
+                 {"text": out["text"], "link": link, "code": _code_of(out), "src": out.get("src")}) | {"lang": out.get("lang", "english"), "asked": out.get("asked", "")}
     if a is None:
         a = await run_in_threadpool(_rules, user, q)
-    return await run_in_threadpool(_save, user, sid, q, a, source)
+    return await run_in_threadpool(_save, user, sid, q, a, source, assistant.how(a, bool(a.get("unknown")), t0))
 
 
-def _save(user: dict, sid: str, q: str, a: dict, source: str) -> dict:
+def _save(user: dict, sid: str, q: str, a: dict, source: str, how: dict) -> dict:
     me, lang = settings_store.owner_first_name(), assistant.written_in(q, a.get("lang", ""))
     if a.get("person"):
         a["text"] = assistant.SAY[lang]["passed"].format(me=me)
     elif a.get("unknown"):
         a["text"] = assistant.SAY[lang]["asking"].format(me=me)
         knowledge.record_gap(*assistant.gap(q, lang, a.get("asked", ""), "Asked in the app"))
-    extra = {k: v for k, v in (("card", _card(a["code"], assistant.catalogue()) if a.get("code") else None), ("link", a.get("link"))) if v}
+    extra = {k: v for k, v in (("card", _card(a["code"], assistant.catalogue()) if a.get("code") else None), ("link", a.get("link"))) if v} | how
     with db.tx() as c:
         mine = _add(c, sid, "user", q, source)
         if a.get("person") or a.get("unknown"):

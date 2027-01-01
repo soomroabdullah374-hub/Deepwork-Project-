@@ -55,7 +55,7 @@ The app, shown in the browser: see [`App/README.md`](App/README.md).
 
 ## Keys and accounts
 
-Everything runs without them. What a missing one switches off is said on the screens, and nothing breaks.
+Only the database is needed to start. What any other missing key switches off is said on the screens, and nothing breaks.
 
 | What | For | Where to get it | Where it goes |
 |---|---|---|---|
